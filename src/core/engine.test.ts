@@ -22,7 +22,7 @@ const ROLES: RoleId[] = [
 ];
 
 /** Most scenarios test the FIIM core without the open discussion. */
-const NO_DEBATE: GameConfig = { ...DEFAULT_GAME_CONFIG, debate: { laps: 0 } };
+const NO_DEBATE: GameConfig = { ...DEFAULT_GAME_CONFIG, debate: { maxTurns: 0, maxPerPlayer: 2 } };
 
 class Table {
   events: GameEvent[];
@@ -163,6 +163,15 @@ describe("day", () => {
     t.chat({ 1: 9, 2: 9, 3: 9 });
     expect(t.state.stage).toEqual({ kind: "shooting", round: 1 });
     expect(t.state.awaiting.map((r) => r.seat)).toEqual([1, 2, 3]);
+  });
+
+  it("shows everyone's roles to a player once they are out", () => {
+    const t = new Table();
+    t.passNightZero();
+    expect(seatView(t.state, 7).roles).toBeNull();
+    t.speakAll({ 3: 7 });
+    expect(seatView(t.state, 7).roles).toHaveLength(10);
+    expect(seatView(t.state, 6).roles).toBeNull();
   });
 
   it("skips a single nominee on day 1 when the rule is enabled", () => {
@@ -376,55 +385,85 @@ describe("night chat", () => {
 });
 
 describe("open discussion", () => {
-  function toDebate(laps = 2): Table {
-    const t = new Table({ ...DEFAULT_GAME_CONFIG, debate: { laps } });
+  /** Day 1 with no nominations, a quiet night, then day 2 opens with the discussion. */
+  function toDay2(maxTurns = 8, maxPerPlayer = 2): Table {
+    const t = new Table({ ...DEFAULT_GAME_CONFIG, debate: { maxTurns, maxPerPlayer } });
     t.passNightZero();
-    t.speakAll({ 1: 5, 2: 6 });
+    expect(t.state.stage.kind).toBe("discussion"); // day 1: speeches only
+    t.speakAll();
+    t.night({});
     return t;
   }
 
-  /** Plays the current debate lap only. */
-  function reply(t: Table, speak: (seat: Seat) => string, replyTo: Seat | null = null) {
-    const lap = t.state.stage.kind === "debate" ? t.state.stage.lap : 0;
-    const sameLap = () => t.state.stage.kind === "debate" && t.state.stage.lap === lap;
-    for (let r = t.state.awaiting[0]; r?.kind === "speech" && sameLap(); r = t.state.awaiting[0]) {
-      t.act(r.seat, { kind: "speech", text: speak(r.seat), replyTo: speak(r.seat) ? replyTo : null });
+  /** Answers the current hand raise: `raise` lists who wants the floor. */
+  function hands(t: Table, raise: Seat[]) {
+    for (const r of [...t.state.awaiting]) {
+      if (r.kind === "handRaise") t.act(r.seat, { kind: "handRaise", raise: raise.includes(r.seat) });
     }
   }
 
-  it("follows the main speeches with short replies, no nominations", () => {
-    const t = toDebate();
-    expect(t.state.stage).toMatchObject({ kind: "debate", round: 1, lap: 1, laps: 2 });
-    expect(t.state.awaiting[0]).toEqual({
-      kind: "speech",
-      seat: 1,
-      speech: "debate",
-      maxSeconds: 20,
-      canNominate: false,
+  it("day 1 has no discussion; day 2 opens with raised hands", () => {
+    const t = toDay2();
+    expect(t.state.stage).toMatchObject({ kind: "debate", round: 2, turn: 1, maxTurns: 8 });
+    expect(t.state.awaiting.every((r) => r.kind === "handRaise")).toBe(true);
+    expect(t.state.awaiting).toHaveLength(10);
+  });
+
+  it("forgets yesterday's nominees before the day-2 discussion", () => {
+    const t = new Table({ ...DEFAULT_GAME_CONFIG });
+    t.passNightZero();
+    t.speakAll({ 3: 7 });
+    t.act(7, { kind: "speech", text: "Я мирний!" });
+    t.night({});
+    expect(t.state.stage).toMatchObject({ kind: "debate", round: 2 });
+    expect(t.state.nominees).toEqual([]);
+  });
+
+  it("gives the floor to a raised hand and takes a short reply without nominations", () => {
+    const t = toDay2();
+    hands(t, [4, 7]);
+    expect(t.last("floorGiven").payload.seat).toBe(4); // clockwise from the day's first speaker (2)
+    expect(t.state.awaiting).toEqual([
+      { kind: "speech", seat: 4, speech: "debate", maxSeconds: 20, canNominate: false },
+    ]);
+    expect(submitAction(t.state, 4, { kind: "speech", text: "Ні", nominate: 7 })).toMatchObject({
+      ok: false,
     });
-    expect(submitAction(t.state, 1, { kind: "speech", text: "", nominate: 7 })).toMatchObject({ ok: false });
-    t.act(1, { kind: "speech", text: "П'ятий, ти так і не відповів мені", replyTo: 5 });
-    expect(t.last("speechGiven").payload).toMatchObject({ speech: "debate", replyTo: 5 });
+    t.act(4, { kind: "speech", text: "Сьомий, ти вчора мовчав", replyTo: 7 });
+    expect(t.state.stage).toMatchObject({ kind: "debate", turn: 2 });
+    // The last speaker is not asked again right away.
+    expect(t.state.awaiting.some((r) => r.seat === 4)).toBe(false);
   });
 
-  it("runs a second lap only if someone spoke, then votes", () => {
-    const t = toDebate();
-    reply(t, (s) => (s === 5 ? "Я мирний, перший тисне на мене без причини" : ""), 1);
-    expect(t.state.stage).toMatchObject({ kind: "debate", lap: 2 });
-    reply(t, () => "");
-    expect(t.state.stage).toMatchObject({ kind: "voting", candidates: [5, 6] });
+  it("lets the addressed player answer first", () => {
+    const t = toDay2();
+    hands(t, [4]);
+    t.act(4, { kind: "speech", text: "Дев'ятий, поясни", replyTo: 9 });
+    hands(t, [3, 9]);
+    expect(t.last("floorGiven").payload.seat).toBe(9);
   });
 
-  it("ends after a lap where everyone passed", () => {
-    const t = toDebate();
-    reply(t, () => "");
-    expect(t.state.stage.kind).toBe("voting");
+  it("moves on to the speeches when nobody raises a hand", () => {
+    const t = toDay2();
+    hands(t, []);
+    expect(t.state.stage).toMatchObject({
+      kind: "discussion",
+      round: 2,
+      order: [2, 3, 4, 5, 6, 7, 8, 9, 10, 1],
+    });
+    expect(t.state.awaiting[0]).toMatchObject({ kind: "speech", seat: 2, speech: "main", canNominate: true });
   });
 
-  it("stops after the configured number of laps", () => {
-    const t = toDebate(1);
-    reply(t, () => "Маю що сказати");
-    expect(t.state.stage.kind).toBe("voting");
+  it("caps replies per day and per player", () => {
+    const t = toDay2(3, 1);
+    for (let i = 0; i < 3; i++) {
+      hands(t, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      const seat = t.last("floorGiven").payload.seat;
+      t.act(seat, { kind: "speech", text: "Репліка" });
+    }
+    expect(t.state.stage.kind).toBe("discussion");
+    const speakers = t.events.filter((e) => e.type === "floorGiven").map((e) => e.payload.seat);
+    expect(new Set(speakers).size).toBe(3);
   });
 });
 
@@ -477,6 +516,8 @@ describe("random full games", () => {
       }
       case "vote":
         return { kind: "vote", target: random() < 0.1 ? null : pick(req.candidates) };
+      case "handRaise":
+        return { kind: "handRaise", raise: random() < 0.3 };
       case "eliminateAll":
         return { kind: "eliminateAll", eliminate: random() < 0.5 };
       case "chatMessage":

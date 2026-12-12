@@ -13,6 +13,7 @@ const ActionSchema = z.discriminatedUnion("kind", [
     replyTo: target.optional(),
   }),
   z.object({ kind: z.literal("vote"), target }),
+  z.object({ kind: z.literal("handRaise"), raise: z.boolean() }),
   z.object({ kind: z.literal("eliminateAll"), eliminate: z.boolean() }),
   z.object({ kind: z.literal("chatMessage"), text: z.string().max(4000), target, ready: z.boolean() }),
   z.object({ kind: z.literal("shot"), target }),

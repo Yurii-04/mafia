@@ -14,6 +14,11 @@ export function ttsModel(): string {
   return process.env.ELEVENLABS_MODEL || "eleven_v4";
 }
 
+/** The host's voice: a premade voice no persona uses (Daniel, a steady broadcaster). */
+export function hostVoiceId(): string {
+  return process.env.ELEVENLABS_HOST_VOICE || "onwK4e9ZLuTAKqWW03F9";
+}
+
 /** Only these models accept an enforced `language_code`. */
 const LANGUAGE_ENFORCING = new Set(["eleven_flash_v2_5", "eleven_turbo_v2_5"]);
 
@@ -33,6 +38,11 @@ export class ElevenLabsError extends Error {
     readonly body: string,
   ) {
     super(`ElevenLabs ${status}: ${body.slice(0, 300)}`);
+  }
+
+  /** The account ran out of credits. */
+  get quotaExceeded(): boolean {
+    return this.body.includes("quota_exceeded");
   }
 }
 

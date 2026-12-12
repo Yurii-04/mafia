@@ -111,15 +111,20 @@ Default table: 10 = Don + 2 Mafia + Sheriff + 6 Civilians.
 main speech ≤ 60 s (agent chooses length), defense 30 s, last word 60 s.
 
 1. **Night 0.** Mafia see each other and agree on a plan in their private night chat (Don first). Sheriff sees the table, no check.
-2. **Day N.** First speaker: seat 1 on day 1, then one seat further each day (skipping the eliminated).
-   Each living player speaks once and may nominate one living, not-yet-nominated player.
+2. **Day N.** Day 1 is main speeches only. Days 2+ open with the **open discussion** (below), then
+   the main speeches. First speaker: seat 1 on day 1, then one seat further each day (skipping the
+   eliminated). Each living player speaks once and may nominate one living, not-yet-nominated player.
+   Nominations belong to one day (cleared at nightfall).
+   2a. **Open discussion** (`debate.maxTurns`, default 8 replies a day; `debate.maxPerPlayer`, default 2):
+   everyone is asked at once whether they raise a hand (`handRaise`); the host gives the floor to one
+   raised hand (`floorGiven`) for a short reply (≤ 20 s, `replyTo` a seat). Priority: the player the
+   previous reply addressed, then the fewest replies today, then clockwise from the last speaker. The
+   last speaker is not asked again right away. Nobody raises a hand → main speeches. No nominations.
+   Not part of FIIM — added so the table can argue "all at once" without everyone talking over each other.
 3. **Voting** in nomination order; everyone votes for exactly one nominee; non-voters count for the
    last nominee. A single nominee leaves without a vote (day 1 included).
 4. **Car crash** on a tie: 30 s defenses, revote; tie again → vote "eliminate all tied"
    (more than half of the living → all leave, else nobody).
-   2b. **Open discussion** after the main speeches (`debate.laps`, default 2): in the same order everyone
-   may give a short reply (≤ 20 s, `replyTo` a seat) or pass; the next lap only if someone spoke.
-   No nominations. Not part of FIIM — added to make the table livelier.
 5. **Last word** for every eliminated player.
 6. **Night N.** The mafia first talk in the night chat (up to `nightChat.maxRounds` messages each; ends early when all are ready with the same target). Then: kill only if every living mafioso picks the same target (AI mafia follow the Don's
    order). Don checks for the Sheriff; Sheriff checks black/red.
@@ -190,15 +195,18 @@ creation, after every human action and by `GET` if agents are pending (e.g. afte
 
 ### Voice (`src/server/voice/elevenlabs.ts`)
 
-`GET /api/games/:id/speech/:seq?format=pcm|mp3` streams an AI player's speech in its ElevenLabs
-voice (`pcm_16000` for Simli). `npm run voice:check` validates the key, the model, every persona
+`GET /api/games/:id/voice/:seq?format=pcm|mp3` streams the voice for an event: an AI player's speech
+in its persona voice, or the host's line (`src/lib/host-line.ts`, translated with next-intl's
+`createTranslator`, "№3" read as "номер 3") in `ELEVENLABS_HOST_VOICE` (default: Daniel). `pcm_16000`
+is Simli's format. Out of ElevenLabs credits → `402 { error: "quota" }`; the client then shows a
+notice and plays the rest of the session silently with reading-time pauses. `npm run voice:check` validates the key, the model, every persona
 voice and saves two samples to `.voice-samples/`. Key permissions needed: Text to Speech (Access),
 Voices (Read), Models (Access); everything else No Access.
 
 ### API
 
 ```
-POST /api/games                 → { id }                 create a game for the signed-in user
+POST /api/games  ← { role? }    → { id }                 create a game (optionally with the role you want)
 GET  /api/games/:id?after=seq   → { you, players, view, events, lastSeq }   (visible events only)
 POST /api/games/:id/actions     ← PlayerAction           answer the request addressed to you
 ```
@@ -213,13 +221,35 @@ POST /api/games/:id/actions     ← PlayerAction           answer the request ad
 
 ## 9. UI
 
+Pages: `/login`, `/` (new game), `/games/:id` (the room). Client code lives in `src/client/game`
+(store, playback, table state, layout) and `src/components/game` (tiles, panels, overlays).
+
+- **Polling + playback.** The room polls `GET /api/games/:id?after=` every second; new events go
+  into a queue and are _presented one at a time_: an AI speech or a host line plays its ElevenLabs
+  audio (fetched as a blob, 3 clips ahead; falls back to reading time without voice). `TableState` is built only from presented
+  events, so the table never runs ahead of what the player has heard. Your action panel appears only
+  once the queue is empty. "Skip" ends the current clip; the last presented seq is kept in
+  `localStorage`, so a reload resumes without replaying.
+- **Join screen** ("Ready to join?") gives the click browsers need before playing audio.
+- Your role card shows once per game; mafia sees teammates on tiles and the night chat in the side
+  panel; checks appear as badges; the team's agreed target is preselected for the shot.
+- Your own tile is never offered as a target (it is the big spotlight tile and easy to hit).
+  "Виставляю п'ятого / номер 5" in your speech preselects the nominee (`src/lib/nomination.ts`), and
+  the button says whom you nominate.
+- Home page: pick your role (random, civilian, sheriff, mafia, don); the dealt roles are kept and you
+  are seated on a seat with that role.
+- Once you are out you see everyone's roles (a modal, then role badges on tiles) and keep watching.
+- Open discussion: a "raise your hand?" panel with a 10 s auto-pass; ✋ badges on tiles.
+- Dictation uses the browser's speech recognition (`uk-UA`) where available.
 - Later: a cinematic "night falls" sequence while the player sleeps (eyes closing, music, animation).
 
 - Meet look: dark palette, rounded 16:9 tiles, name labels, speaking ring, control bar, side panel
   (chronicle), live captions, host banner, role card, voting and night pickers on tiles.
-- Layout engine: all tiles live in one absolutely positioned container; `layout.ts` computes rects
-  for _grid_ and _spotlight_ modes; Motion animates between them. Tiles never re-mount, so videos
-  keep playing.
+- Layout engine: all tiles live in one absolutely positioned container; `table-view.tsx` computes
+  rects for _grid_ (nobody speaks) and _spotlight_ (the speaker fills the stage's full height, the
+  rest sit in a two-column strip on the right); Motion animates between them. Tiles never re-mount,
+  so videos keep playing. Captions and your action panel are laid over the stage only.
+- Tiles: a soft glow in the seat's colour, avatar sized to the tile, pulsing halo for the speaker.
 
 ## 10. Multiplayer later (friends + AI)
 

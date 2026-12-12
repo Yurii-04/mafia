@@ -36,8 +36,14 @@ export interface GameState {
   eliminateAllVotes: Record<Seat, boolean>;
   shots: Record<Seat, Seat | null>;
   chats: Partial<Record<GroupId, ChatState>>;
-  /** Someone actually spoke (did not pass) in the current debate lap. */
-  debateActive: boolean;
+  /** Open discussion: answers to the current hand raise. */
+  hands: Record<Seat, boolean>;
+  /** Open discussion: who has the floor in the current turn. */
+  floor: Seat | null;
+  /** Open discussion: replies per seat today. */
+  talks: Record<Seat, number>;
+  /** Open discussion: the latest reply today. */
+  lastTalk: { seat: Seat; replyTo: Seat | null } | null;
   /** Who opened the most recent day (the next day starts one seat further). */
   firstSpeaker: Seat | null;
   winner: Team | null;
@@ -103,7 +109,10 @@ function startState(event: Extract<GameEvent, { type: "gameStarted" }>): GameSta
     eliminateAllVotes: {},
     shots: {},
     chats: {},
-    debateActive: false,
+    hands: {},
+    floor: null,
+    talks: {},
+    lastTalk: null,
     firstSpeaker: null,
     winner: null,
     version: 1,
@@ -127,8 +136,16 @@ function applyInPlace(state: GameState, event: GameEvent): void {
           state.firstSpeaker = stage.order[0] ?? null;
           break;
         case "debate":
-          state.speechQueue = [...stage.order];
-          state.debateActive = false;
+          state.hands = {};
+          state.floor = null;
+          if (stage.turn === 1) {
+            state.talks = {};
+            state.lastTalk = null;
+          }
+          break;
+        case "night":
+          // Nominations belong to one day (day 2+ opens with the discussion, before any speech).
+          state.nominees = [];
           break;
         case "defense":
           state.speechQueue = [...stage.candidates];
@@ -168,9 +185,21 @@ function applyInPlace(state: GameState, event: GameEvent): void {
       const { seat } = event.payload;
       fulfil(state, seat, "speech");
       if (state.speechQueue[0] === seat) state.speechQueue.shift();
-      if (event.payload.speech === "debate" && event.payload.text !== "") state.debateActive = true;
+      if (event.payload.speech === "debate") {
+        state.talks[seat] = (state.talks[seat] ?? 0) + 1;
+        state.lastTalk = { seat, replyTo: event.payload.replyTo ?? null };
+      }
       return;
     }
+
+    case "handRaised":
+      fulfil(state, event.payload.seat, "handRaise");
+      state.hands[event.payload.seat] = event.payload.raise;
+      return;
+
+    case "floorGiven":
+      state.floor = event.payload.seat;
+      return;
 
     case "playerNominated":
       state.nominees.push(event.payload.nominee);

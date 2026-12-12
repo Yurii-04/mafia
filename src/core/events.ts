@@ -14,7 +14,7 @@ export type Visibility = "public" | "system" | `group:${GroupId}` | `seat:${numb
 export const seatVisibility = (seat: Seat): Visibility => `seat:${seat}`;
 export const groupVisibility = (group: GroupId): Visibility => `group:${group}`;
 
-/** `debate`: a short reply in the open discussion after the main speeches. */
+/** `debate`: a short reply in the open discussion that opens days 2+. */
 export type SpeechKind = "main" | "debate" | "defense" | "lastWord";
 
 /** Where the game is. Each stage starts with a public `stageStarted` event. */
@@ -27,8 +27,8 @@ export type Stage =
   | { kind: "donCheck"; round: number }
   | { kind: "sheriffCheck"; round: number }
   | { kind: "discussion"; round: number; order: Seat[] }
-  /** Open discussion, lap `lap` of at most `laps`: short replies in `order`, passing allowed. */
-  | { kind: "debate"; round: number; order: Seat[]; lap: number; laps: number }
+  /** Open discussion, reply `turn` of at most `maxTurns`: raised hands, then one short reply. */
+  | { kind: "debate"; round: number; turn: number; maxTurns: number }
   | { kind: "voting"; round: number; candidates: Seat[]; attempt: number }
   /** Tied candidates defend themselves before vote number `attempt`. */
   | { kind: "defense"; round: number; candidates: Seat[]; attempt: number }
@@ -43,6 +43,8 @@ export type StageKind = Stage["kind"];
 export type ActionRequest =
   | { kind: "speech"; seat: Seat; speech: SpeechKind; maxSeconds: number; canNominate: boolean }
   | { kind: "vote"; seat: Seat; candidates: Seat[] }
+  /** Open discussion: does this player want the floor now? */
+  | { kind: "handRaise"; seat: Seat }
   | { kind: "eliminateAll"; seat: Seat; candidates: Seat[] }
   | { kind: "chatMessage"; seat: Seat; group: GroupId }
   | { kind: "shot"; seat: Seat }
@@ -57,6 +59,7 @@ export type PlayerAction =
   | { kind: "speech"; text: string; nominate?: Seat | null; replyTo?: Seat | null }
   /** `null` = did not vote; counts for the last candidate (FIIM). */
   | { kind: "vote"; target: Seat | null }
+  | { kind: "handRaise"; raise: boolean }
   | { kind: "eliminateAll"; eliminate: boolean }
   /** `target`: whom this player proposes to act on; `ready`: agrees to finish talking. */
   | { kind: "chatMessage"; text: string; target: Seat | null; ready: boolean }
@@ -82,6 +85,9 @@ export type GameEvent =
   | EventOf<"stageStarted", { stage: Stage }>
   | EventOf<"actionRequested", { request: ActionRequest }>
   | EventOf<"speechGiven", { seat: Seat; speech: SpeechKind; text: string; replyTo?: Seat | null }>
+  | EventOf<"handRaised", { seat: Seat; raise: boolean }>
+  /** The host gives the floor in the open discussion. */
+  | EventOf<"floorGiven", { seat: Seat }>
   | EventOf<"playerNominated", { by: Seat; nominee: Seat }>
   | EventOf<"voteCast", { seat: Seat; target: Seat | null }>
   | EventOf<

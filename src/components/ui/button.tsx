@@ -7,7 +7,8 @@ const VARIANTS: Record<Variant, string> = {
   secondary: "bg-meet-surface text-meet-text hover:bg-meet-surface-hover rounded-full px-5 h-10 font-medium",
   ghost: "text-meet-accent hover:bg-white/5 rounded-full px-4 h-10 font-medium",
   danger: "bg-meet-danger text-white hover:brightness-110 rounded-full px-5 h-10 font-medium",
-  round: "bg-meet-surface text-meet-text hover:bg-meet-surface-hover rounded-full size-12 grid place-items-center",
+  round:
+    "bg-meet-surface text-meet-text hover:bg-meet-surface-hover rounded-full size-12 grid place-items-center",
 };
 
 export function Button({

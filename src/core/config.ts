@@ -22,10 +22,12 @@ export interface SpeechLimits {
 
 export interface DebateOptions {
   /**
-   * Laps of open discussion after the main speeches: everyone in turn may reply briefly or pass.
-   * The discussion ends early after a lap where everyone passed. 0 disables it.
+   * Open discussion that opens every day after the first, before the main speeches. Players raise a
+   * hand; the host gives the floor to one of them for a short reply. At most `maxTurns` replies per
+   * day (0 disables the discussion), at most `maxPerPlayer` per player.
    */
-  laps: number;
+  maxTurns: number;
+  maxPerPlayer: number;
 }
 
 export interface NightChatOptions {
@@ -53,7 +55,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   rules: { tieBreak: "carCrash", firstDaySingleNomineeSkip: false, bestMove: false, fouls: false },
   speech: { mainSeconds: 60, defenseSeconds: 30, lastWordSeconds: 60, debateSeconds: 20 },
   nightChat: { maxRounds: 3 },
-  debate: { laps: 2 },
+  debate: { maxTurns: 8, maxPerPlayer: 2 },
 };
 
 /** Returns human-readable problems; an empty array means the config is valid. */
@@ -87,8 +89,10 @@ export function validateGameConfig(config: GameConfig): string[] {
   if (!Number.isInteger(config.nightChat.maxRounds) || config.nightChat.maxRounds < 1) {
     errors.push("nightChat.maxRounds must be a positive integer");
   }
-  if (!Number.isInteger(config.debate.laps) || config.debate.laps < 0) {
-    errors.push("debate.laps must be a non-negative integer");
-  }
+  const { maxTurns, maxPerPlayer } = config.debate;
+  if (!Number.isInteger(maxTurns) || maxTurns < 0)
+    errors.push("debate.maxTurns must be a non-negative integer");
+  if (!Number.isInteger(maxPerPlayer) || maxPerPlayer < 1)
+    errors.push("debate.maxPerPlayer must be at least 1");
   return errors;
 }

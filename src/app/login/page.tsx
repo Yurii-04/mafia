@@ -38,12 +38,23 @@ export default function LoginPage() {
         <p className="text-sm text-meet-text-muted">{app("tagline")}</p>
         {mode === "signUp" && <input name="name" required placeholder={t("name")} className={field} />}
         <input name="email" type="email" required placeholder={t("email")} className={field} />
-        <input name="password" type="password" required minLength={8} placeholder={t("password")} className={field} />
+        <input
+          name="password"
+          type="password"
+          required
+          minLength={8}
+          placeholder={t("password")}
+          className={field}
+        />
         {error && <p className="text-sm text-meet-danger">{error}</p>}
         <Button type="submit" disabled={busy} className="w-full">
           {mode === "signUp" ? t("signUp") : t("signIn")}
         </Button>
-        <Button variant="ghost" className="w-full" onClick={() => setMode(mode === "signIn" ? "signUp" : "signIn")}>
+        <Button
+          variant="ghost"
+          className="w-full"
+          onClick={() => setMode(mode === "signIn" ? "signUp" : "signIn")}
+        >
           {mode === "signIn" ? t("noAccount") : t("haveAccount")}
         </Button>
       </form>

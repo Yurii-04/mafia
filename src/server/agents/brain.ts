@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import * as z from "zod/v4";
-import { type GameEvent, type GameState, isAlive, type PlayerAction } from "@/core";
+import { type GameEvent, type GameState, isAlive, type PlayerAction, type Seat } from "@/core";
 import { type AgentContext, type AgentTask, systemPrompt, taskPrompt, transcript } from "./prompt";
 
 export interface DecideInput {
@@ -42,6 +42,7 @@ const SCHEMAS = {
     replyTo: seat.nullable().describe("Seat you answer, or null"),
   }),
   vote: z.object({ notes, vote: seat }),
+  handRaise: z.object({ raise: z.boolean().describe("true to ask for the floor now") }),
   eliminateAll: z.object({ notes, eliminate: z.boolean() }),
   chat: z.object({ notes, message: z.string(), target: seat.nullable(), ready: z.boolean() }),
   check: z.object({ notes, target: seat }),
@@ -56,6 +57,8 @@ function schemaFor(task: AgentTask): SchemaKey | null {
       return r.speech === "main" ? "mainSpeech" : r.speech === "debate" ? "debate" : "speech";
     case "vote":
       return "vote";
+    case "handRaise":
+      return "handRaise";
     case "eliminateAll":
       return "eliminateAll";
     case "chatMessage":
@@ -99,6 +102,8 @@ function toDecision(
       const target = typeof v === "number" && r.candidates.includes(v) ? v : null;
       return { action: { kind: "vote", target }, notes: notesOut };
     }
+    case "handRaise":
+      return { action: { kind: "handRaise", raise: out.raise === true }, notes: null };
     case "eliminateAll":
       return { action: { kind: "eliminateAll", eliminate: out.eliminate === true }, notes: notesOut };
     case "chatMessage": {
@@ -135,12 +140,14 @@ export class ClaudeBrain implements AgentBrain {
     const { ctx, task, state } = input;
 
     // Votes and checks are quick calls; speeches and chats get the configured effort.
-    const quick = ["vote", "eliminateAll", "donCheck", "sheriffCheck"].includes(task.request.kind);
+    const quick = ["vote", "handRaise", "eliminateAll", "donCheck", "sheriffCheck"].includes(
+      task.request.kind,
+    );
     const history = transcript(input.events, ctx) || "(nothing yet)";
 
     const message = await this.client.beta.messages.parse({
       model: this.model,
-      max_tokens: 8000,
+      max_tokens: task.request.kind === "handRaise" ? 2000 : 8000,
       // Server-side fallback: a refused request is retried on a fallback model.
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
@@ -180,6 +187,14 @@ const LINES = [
   "Цікаво, хто сьогодні вперше виставить. Подивимось на реакції.",
 ];
 
+const OPENING =
+  "Добрий день, стіл. Я починаю, тож фактів поки немає. Пропоную кожному назвати двох, кому не довіряє.";
+
+/** The game's first main speech: day 1, nobody has spoken yet. */
+function isFirstSpeech(state: GameState, seat: Seat): boolean {
+  return state.stage.kind === "discussion" && state.stage.round === 1 && state.stage.order[0] === seat;
+}
+
 function hash(...parts: number[]): number {
   return parts.reduce((h, p) => Math.imul(h ^ p, 2654435761) >>> 0, 2166136261);
 }
@@ -200,19 +215,29 @@ export class ScriptedBrain implements AgentBrain {
           const free = living.filter((s) => !state.nominees.includes(s));
           const nominate = r.canNominate && hash(ctx.seat, state.version) % 3 === 0 ? pick(free, 1) : null;
           if (r.speech === "debate") {
+            const to = state.lastTalk?.seat ?? null;
             out = {
-              speech:
-                hash(ctx.seat, state.version) % 4 === 0 ? "Не згоден з попереднім, аргументів не почув." : "",
-              replyTo: null,
+              speech: to ? `Номер ${to}, я з тобою не згоден.` : "Хочу почути конкретику.",
+              replyTo: to,
             };
             break;
           }
-          const base = r.speech === "lastWord" ? "Дякую за гру. Шукайте уважніше." : (pick(LINES, 2) ?? "");
+          const opening =
+            r.speech === "main" && state.nominees.length === 0 && isFirstSpeech(state, ctx.seat);
+          const base =
+            r.speech === "lastWord"
+              ? "Дякую за гру. Шукайте уважніше."
+              : opening
+                ? OPENING
+                : (pick(LINES, 2) ?? "");
           out = { speech: nominate ? `${base} Виставляю гравця номер ${nominate}.` : base, nominate };
           break;
         }
         case "vote":
           out = { vote: pick(r.candidates, 3) };
+          break;
+        case "handRaise":
+          out = { raise: state.lastTalk?.replyTo === ctx.seat || hash(ctx.seat, state.version) % 4 === 0 };
           break;
         case "eliminateAll":
           out = { eliminate: hash(ctx.seat, state.version) % 2 === 0 };

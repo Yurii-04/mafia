@@ -7,12 +7,13 @@ export const RULES = `
   Mafia and the Don are the mafia ("black"). The mafia knows each other; the town does not.
 - Night 0: the mafia wakes up for the first time and talks privately (plan, who could be the Sheriff).
   No shot, no checks.
-- Each day every living player speaks once, in order. Day 1 starts with seat 1, every next day
-  starts one seat further (skipping eliminated players). A main speech may nominate one living
-  player who is not nominated yet. Nominations cannot be withdrawn.
-- After the main speeches comes an open discussion: in the same order everyone may give a short
-  reply (up to 20 seconds) to someone or pass; a second lap follows only if somebody spoke.
-  No nominations in the discussion.
+- Day 1: every living player gives one main speech, in order, starting with seat 1. Nothing else.
+- Days 2+: the day opens with an open discussion. Players raise a hand when they want to speak; the
+  host gives the floor to one of them for a short reply (up to 20 seconds). The player the previous
+  reply addressed gets the floor first if they raised a hand. At most 2 replies per player and 8 per
+  day; no nominations. Then the main speeches, in order, starting one seat further than yesterday.
+- A main speech may nominate one living player who is not nominated yet. Nominations cannot be
+  withdrawn.
 - If nobody is nominated there is no vote. A single nominee is eliminated without a vote (also on day 1).
 - With several nominees everyone votes, in nomination order, for exactly one nominee. A player who
   does not vote is counted for the last nominee. The most votes is eliminated.

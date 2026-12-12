@@ -37,7 +37,8 @@ const stage = (s: Stage): GameEvent => ({
 });
 
 function request(r: ActionRequest): GameEvent {
-  const isPublic = r.kind === "speech" || r.kind === "vote" || r.kind === "eliminateAll";
+  const isPublic =
+    r.kind === "speech" || r.kind === "vote" || r.kind === "eliminateAll" || r.kind === "handRaise";
   return {
     type: "actionRequested",
     visibility: isPublic ? "public" : seatVisibility(r.seat),
@@ -127,6 +128,8 @@ export function defaultAction(req: ActionRequest): PlayerAction {
       return { kind: "speech", text: "" };
     case "vote":
       return { kind: "vote", target: null };
+    case "handRaise":
+      return { kind: "handRaise", raise: false };
     case "eliminateAll":
       return { kind: "eliminateAll", eliminate: false };
     case "chatMessage":
@@ -197,6 +200,10 @@ function answerEvents(state: GameState, req: ActionRequest, action: PlayerAction
       }
       return [{ type: "voteCast", visibility: own, payload: { seat, target: action.target } }];
     }
+
+    case "handRaise":
+      if (req.kind !== "handRaise") return "Mismatched request";
+      return [{ type: "handRaised", visibility: "public", payload: { seat, raise: action.raise === true } }];
 
     case "eliminateAll":
       if (typeof action.eliminate !== "boolean") return "eliminate must be a boolean";
@@ -320,16 +327,11 @@ function nextEvents(state: GameState): GameEvent[] {
     case "discussion": {
       const next = state.speechQueue[0];
       if (next !== undefined) return [speechRequest(next, "main", speech.mainSeconds, true)];
-      return startDebate(state, st.round, st.order[0] ?? null, 1);
-    }
-
-    case "debate": {
-      const next = state.speechQueue[0];
-      if (next !== undefined) return [speechRequest(next, "debate", speech.debateSeconds, false)];
-      if (state.debateActive && st.lap < st.laps)
-        return startDebate(state, st.round, st.order[0] ?? null, st.lap + 1);
       return resolveDiscussion(state, st.round);
     }
+
+    case "debate":
+      return debateStep(state, st);
 
     case "defense": {
       const next = state.speechQueue[0];
@@ -432,17 +434,63 @@ function clockwiseFrom(state: GameState, from: Seat): Seat[] {
 }
 
 /** Day 1 starts with seat 1; each next day starts one seat further (skipping eliminated players). */
-function startDay(state: GameState, round: number): GameEvent[] {
+function dayOrder(state: GameState): Seat[] {
   const from = state.firstSpeaker === null ? 1 : state.firstSpeaker + 1;
-  const order = clockwiseFrom(state, from > state.config.playerCount ? 1 : from);
-  return [stage({ kind: "discussion", round, order })];
+  return clockwiseFrom(state, from > state.config.playerCount ? 1 : from);
 }
 
-/** Open discussion in the day's speaking order; skipped when disabled. */
-function startDebate(state: GameState, round: number, first: Seat | null, lap: number): GameEvent[] {
-  const laps = state.config.debate.laps;
-  if (laps === 0 || first === null) return resolveDiscussion(state, round);
-  return [stage({ kind: "debate", round, order: clockwiseFrom(state, first), lap, laps })];
+/** Day 1 goes straight to the speeches; later days open with the open discussion. */
+function startDay(state: GameState, round: number): GameEvent[] {
+  const { maxTurns } = state.config.debate;
+  if (round > 1 && maxTurns > 0) return [stage({ kind: "debate", round, turn: 1, maxTurns })];
+  return startSpeeches(state, round);
+}
+
+function startSpeeches(state: GameState, round: number): GameEvent[] {
+  return [stage({ kind: "discussion", round, order: dayOrder(state) })];
+}
+
+/**
+ * One turn of the open discussion: ask who wants the floor, give it to one of them, take the reply.
+ * The floor goes to the player the previous reply addressed, else to whoever spoke least today,
+ * else to the next one clockwise after the previous speaker.
+ */
+function debateStep(state: GameState, st: Extract<Stage, { kind: "debate" }>): GameEvent[] {
+  const { debate, speech } = state.config;
+  const last = state.lastTalk;
+
+  if (state.floor !== null) {
+    // The reply has been given.
+    if (st.turn >= st.maxTurns) return startSpeeches(state, st.round);
+    return [stage({ ...st, turn: st.turn + 1 })];
+  }
+
+  const eligible = livingSeats(state).filter(
+    (s) => (state.talks[s] ?? 0) < debate.maxPerPlayer && s !== last?.seat,
+  );
+  const asked = Object.keys(state.hands).length > 0;
+  if (!asked) {
+    if (eligible.length === 0) return startSpeeches(state, st.round);
+    return eligible.map((seat) => request({ kind: "handRaise", seat }));
+  }
+
+  const raised = eligible.filter((s) => state.hands[s] === true);
+  if (raised.length === 0) return startSpeeches(state, st.round);
+  const after = last ? last.seat + 1 : (dayOrder(state)[0] ?? 1);
+  const clockwise = clockwiseFrom(state, after > state.config.playerCount ? 1 : after);
+  const addressed = last?.replyTo ?? null;
+  const seat =
+    addressed !== null && raised.includes(addressed)
+      ? addressed
+      : [...raised].sort(
+          (a, b) =>
+            (state.talks[a] ?? 0) - (state.talks[b] ?? 0) || clockwise.indexOf(a) - clockwise.indexOf(b),
+        )[0];
+  if (seat === undefined) return startSpeeches(state, st.round);
+  return [
+    { type: "floorGiven", visibility: "public", payload: { seat } },
+    speechRequest(seat, "debate", speech.debateSeconds, false),
+  ];
 }
 
 function resolveNight(state: GameState, round: number): GameEvent[] {

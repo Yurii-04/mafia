@@ -1,11 +1,16 @@
+import * as z from "zod";
+import { ROLE_IDS } from "@/core";
 import { createGame, kickAgents } from "@/server/games/service";
 import { currentUserId, unauthorized } from "@/server/session";
 
-/** Creates a game for the signed-in user and lets the agents start playing. */
-export async function POST() {
+const Body = z.object({ role: z.enum(ROLE_IDS).optional() }).catch({});
+
+/** Creates a game for the signed-in user (optionally with the role they picked) and starts the agents. */
+export async function POST(request: Request) {
   const userId = await currentUserId();
   if (!userId) return unauthorized();
-  const id = await createGame(userId);
+  const { role } = Body.parse(await request.json().catch(() => ({})));
+  const id = await createGame(userId, role);
   kickAgents(id);
   return Response.json({ id }, { status: 201 });
 }

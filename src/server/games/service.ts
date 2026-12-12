@@ -1,10 +1,13 @@
+import { createTranslator } from "next-intl";
 import {
   DEFAULT_GAME_CONFIG,
+  dealRoles,
   defaultAction,
   type GameEvent,
   type GameState,
   groupTarget,
   type PlayerAction,
+  type RoleId,
   replay,
   roleOf,
   type Seat,
@@ -18,6 +21,8 @@ import {
   visibleEvents,
 } from "@/core";
 import { createRng, shuffle } from "@/core/rng";
+import { messagesFor } from "@/i18n/messages";
+import { hostLine, spokenHostText } from "@/lib/host-line";
 import { type AgentBrain, type AgentDecision, getBrain, ScriptedBrain } from "../agents/brain";
 import { PERSONAS, personaById } from "../agents/personas";
 import type { AgentContext, AgentTask, TablePlayer } from "../agents/prompt";
@@ -30,18 +35,24 @@ import {
   type SeatRecord,
   userName,
 } from "../db/games";
+import { elevenLabsKey, hostVoiceId } from "../voice/elevenlabs";
 
 // ---------------------------------------------------------------------------
 // Public API
 
-export async function createGame(userId: string): Promise<string> {
+/** `role`: the role the player wants; a random one when omitted. */
+export async function createGame(userId: string, role?: RoleId): Promise<string> {
   const config = DEFAULT_GAME_CONFIG;
   const seed = Math.floor(Math.random() * 2 ** 31);
-  const events = startGame({ config, seed });
+  const roles = dealRoles(config, seed);
+  const events = startGame({ config, seed, roles });
   const state = replay(events);
 
   const random = createRng(seed ^ 0x5bd1e995);
-  const humanSeat = 1 + Math.floor(random() * config.playerCount);
+  const seatsWithRole = roles.flatMap((r, i) => (r === role ? [i + 1] : []));
+  const humanSeat = seatsWithRole.length
+    ? (seatsWithRole[Math.floor(random() * seatsWithRole.length)] as Seat)
+    : 1 + Math.floor(random() * config.playerCount);
   const personas = shuffle(PERSONAS, random);
   if (personas.length < config.playerCount - 1) throw new Error("Not enough personas for this table");
 
@@ -72,6 +83,8 @@ export interface GameSnapshot {
   /** Events visible to you with seq greater than `after`. */
   events: StoredEvent[];
   lastSeq: number;
+  /** Speech audio is available (ElevenLabs configured). */
+  voice: boolean;
 }
 
 export async function getSnapshot(gameId: string, userId: string, after = 0): Promise<GameSnapshot | null> {
@@ -98,6 +111,7 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
       };
     }),
     view: seatView(state, you),
+    voice: elevenLabsKey() !== null,
     events,
     lastSeq: loaded.events.at(-1)?.seq ?? 0,
   };
@@ -253,13 +267,18 @@ async function decideSafely(
     notes,
   };
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  // Claude can be briefly overloaded or rate-limited (many agents start at once); back off and retry
+  // before falling back to the scripted lines, which sound generic.
+  const delays = [0, 2000, 6000, 15000];
+  for (const [i, delay] of delays.entries()) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
     try {
       return await brain().decide(input);
     } catch (error) {
-      console.error(`[agents] seat ${seat} (${persona.name}) attempt ${attempt} failed:`, error);
+      console.error(`[agents] seat ${seat} (${persona.name}) attempt ${i + 1} failed:`, error);
     }
   }
+  console.error(`[agents] seat ${seat} (${persona.name}) falls back to the scripted brain`);
   return scripted.decide(input);
 }
 
@@ -327,28 +346,38 @@ async function tableNames(loaded: LoadedGame): Promise<TablePlayer[]> {
 // ---------------------------------------------------------------------------
 // Speech audio
 
-export interface SpeechToVoice {
+export interface TextToVoice {
   text: string;
   voiceId: string;
   locale: string;
 }
 
-/** A speech the user may hear, with the speaker's voice. Null if not visible or not an AI speaker. */
-export async function speechForUser(
-  gameId: string,
-  userId: string,
-  seq: number,
-): Promise<SpeechToVoice | null> {
+/**
+ * What to voice for an event the user may see: an AI player's speech in their voice, or the
+ * host's line in the host voice. Null for anything else.
+ */
+export async function voiceForUser(gameId: string, userId: string, seq: number): Promise<TextToVoice | null> {
   const loaded = await loadGame(gameId, userId);
   if (!loaded) return null;
   const event = loaded.events.find((e) => e.seq === seq);
-  if (event?.type !== "speechGiven" || !event.payload.text) return null;
-  // Speeches are public; still check visibility in case that ever changes.
+  if (!event) return null;
   const state = replay(loaded.events);
   if (visibleEvents([event], viewerFor(state, humanSeatOf(loaded, userId))).length === 0) return null;
+  const locale = loaded.game.config.locale;
 
-  const record = loaded.seats.find((s) => s.seat === event.payload.seat);
-  const persona = record?.controller === "agent" ? personaById(record.personaId) : undefined;
-  if (!persona) return null;
-  return { text: event.payload.text, voiceId: persona.voiceId, locale: loaded.game.config.locale };
+  if (event.type === "speechGiven") {
+    if (!event.payload.text) return null;
+    const record = loaded.seats.find((s) => s.seat === event.payload.seat);
+    const persona = record?.controller === "agent" ? personaById(record.personaId) : undefined;
+    return persona ? { text: event.payload.text, voiceId: persona.voiceId, locale } : null;
+  }
+
+  const line = hostLine(event);
+  if (!line) return null;
+  // Host keys are dynamic, so the translator is used untyped here.
+  const t = createTranslator({ locale, messages: messagesFor(locale), namespace: "host" }) as unknown as (
+    key: string,
+    params?: Record<string, string | number>,
+  ) => string;
+  return { text: spokenHostText(t(line.key, line.params)), voiceId: hostVoiceId(), locale };
 }

@@ -109,9 +109,11 @@ export function renderEvent(event: GameEvent, ctx: AgentContext): string | null 
         case "sheriffCheck":
           return `The Sheriff wakes up to check a player.`;
         case "discussion":
-          return `\n=== DAY ${s.round} === Speaking order: ${s.order.map((x) => `#${x}`).join(", ")}.`;
+          return s.round === 1
+            ? `\n=== DAY 1 === Main speeches. Speaking order: ${s.order.map((x) => `#${x}`).join(", ")}.`
+            : `Main speeches. Speaking order: ${s.order.map((x) => `#${x}`).join(", ")}.`;
         case "debate":
-          return `Open discussion, lap ${s.lap} of ${s.laps}.`;
+          return s.turn === 1 ? `\n=== DAY ${s.round} === Open discussion (raise a hand to speak).` : null;
         case "voting":
           return `Voting${s.attempt > 1 ? " (revote)" : ""}. Candidates in order: ${list(p, s.candidates)}.`;
         case "defense":
@@ -125,9 +127,12 @@ export function renderEvent(event: GameEvent, ctx: AgentContext): string | null 
       }
     }
     case "speechGiven": {
-      const kind = { main: "", debate: " (discussion)", defense: " (defense)", lastWord: " (last word)" }[
-        event.payload.speech
-      ];
+      const kind = {
+        main: "",
+        debate: " (open discussion)",
+        defense: " (defense)",
+        lastWord: " (last word)",
+      }[event.payload.speech];
       const text = event.payload.text || "(passes without saying anything)";
       const to = event.payload.replyTo ? ` → ${who(event.payload.replyTo)}` : "";
       return `${who(event.payload.seat)}${kind}${to}: ${text}`;
@@ -221,16 +226,43 @@ function situation(state: GameState, ctx: AgentContext, notes: string | null): s
 const NOTES_RULE =
   "`notes`: a short memo to yourself for later turns (up to ~150 words): whom you suspect, whom you trust, who claimed what, your plan.";
 
+/** Speeches given so far in the current day. */
+function speechesToday(state: GameState): number {
+  const st = state.stage;
+  if (st.kind === "discussion") return st.order.length - state.speechQueue.length;
+  return 0;
+}
+
+const NO_INVENTION =
+  "Refer only to what is actually in the transcript above. Never invent statements, votes or events that did not happen, and never imply someone already said something if they have not spoken yet.";
+
 function instruction(task: AgentTask, state: GameState, ctx: AgentContext): string {
   const r = task.request;
   switch (r.kind) {
+    case "handRaise": {
+      const st = state.stage;
+      const turn = st.kind === "debate" ? `reply ${st.turn} of at most ${st.maxTurns}` : "";
+      const mine = state.talks[ctx.seat] ?? 0;
+      const last = state.lastTalk;
+      const addressed =
+        last?.replyTo === ctx.seat ? ` The last reply was addressed to YOU by #${last.seat}.` : "";
+      return `Open discussion (${turn}). You have spoken ${mine} of ${state.config.debate.maxPerPlayer} times today.${addressed} Do you raise your hand to speak next? Raise it only if you have something new and specific to say right now: answer an accusation or question aimed at you, defend an ally, press a suspect with a concrete point. If you would only repeat yourself or others, do not raise it; a quiet table moves on to the speeches.`;
+    }
     case "speech": {
       const words = wordsFor(r.maxSeconds);
+      if (
+        r.speech === "main" &&
+        speechesToday(state) === 0 &&
+        state.stage.kind === "discussion" &&
+        state.stage.round === 1
+      ) {
+        return `You open the game: the first speech of day 1, and nobody has said anything yet (up to ${r.maxSeconds} seconds ≈ ${words} words). Make it a strong, lively opening in your own character: greet the table briefly, set the tone, propose a concrete plan for the day (for example, ask everyone to name two players they distrust and why, or how the town should handle a Sheriff claim), and say what you will watch for. There are no facts yet, so do not accuse anyone of things they "said" or "did" today. You may nominate (\`nominate\`: seat or null), but on the first speech it is usually better not to. ${NO_INVENTION} ${NOTES_RULE}`;
+      }
       if (r.speech === "main") {
-        return `It is your turn to speak (main speech, up to ${r.maxSeconds} seconds ≈ ${words} words; choose the length yourself, 20–${words} words). You may nominate one player who is in the game and not nominated yet (\`nominate\`: seat number or null). Mention the nomination in the speech itself. Take a clear public position: whom you accuse, whom you defend, whom you trust and want to vote with, and answer anything said about you. ${NOTES_RULE}`;
+        return `It is your turn to speak (main speech, up to ${r.maxSeconds} seconds ≈ ${words} words; choose the length yourself, 20–${words} words). You may nominate one player who is in the game and not nominated yet (\`nominate\`: seat number or null). Mention the nomination in the speech itself. Take a clear public position: whom you accuse, whom you defend, whom you trust and want to vote with, and answer anything said about you. Speakers after you have not spoken yet today. ${NO_INVENTION} ${NOTES_RULE}`;
       }
       if (r.speech === "debate") {
-        return `Open discussion${state.stage.kind === "debate" ? ` (lap ${state.stage.lap} of ${state.stage.laps})` : ""}. Reply briefly (5–${r.maxSeconds} seconds ≈ 10–${words} words) to something specific said today: answer an accusation, defend an ally, press a suspect, ask a direct question, support someone's point. Set \`replyTo\` to the seat you answer. If you have nothing worth adding, pass: empty \`speech\`. Do not repeat your main speech. ${NOTES_RULE}`;
+        return `The host gave you the floor in the open discussion. Reply briefly (5–${r.maxSeconds} seconds ≈ 10–${words} words) to something specific: answer an accusation, defend an ally, press a suspect, ask someone a direct question. Set \`replyTo\` to the seat you address (they may answer next). Sound like live talk, not a speech. ${NO_INVENTION} ${NOTES_RULE}`;
       }
       if (r.speech === "defense") {
         return `You are in a tie. Give your defense speech (up to ${r.maxSeconds} seconds ≈ ${words} words): answer the accusations, point at who you think is really black, ask your allies for their votes. ${NOTES_RULE}`;

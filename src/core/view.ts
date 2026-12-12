@@ -1,6 +1,6 @@
 import type { ActionRequest, GameEvent, Stage, Visibility } from "./events";
 import { GROUPS, type GroupId, inGroup } from "./roles";
-import { type GameState, livingSeats, roleOf } from "./state";
+import { type GameState, isAlive, livingSeats, roleOf } from "./state";
 import type { RoleId, Seat, Team } from "./types";
 
 export interface Viewer {
@@ -39,7 +39,7 @@ export interface SeatView {
   /** Who the table is waiting for in public (speaker, voters). Night requests stay hidden. */
   waitingFor: Seat[];
   winner: Team | null;
-  /** All roles, once the game is over. */
+  /** All roles, once the game is over or once you are out of it. */
   roles: RoleId[] | null;
 }
 
@@ -63,6 +63,6 @@ export function seatView(state: GameState, seat: Seat): SeatView {
       .filter((r) => r.kind === "speech" || r.kind === "vote" || r.kind === "eliminateAll")
       .map((r) => r.seat),
     winner: state.winner,
-    roles: state.winner ? state.seats.map((s) => s.role) : null,
+    roles: state.winner || !isAlive(state, seat) ? state.seats.map((s) => s.role) : null,
   };
 }
