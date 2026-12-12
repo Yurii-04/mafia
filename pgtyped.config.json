@@ -1,0 +1,13 @@
+{
+  "transforms": [
+    {
+      "mode": "sql",
+      "include": "**/*.sql",
+      "emitTemplate": "{{dir}}/{{name}}.queries.ts"
+    }
+  ],
+  "srcDir": "./src/server/db/queries",
+  "failOnError": true,
+  "camelCaseColumnNames": false,
+  "dbUrl": "postgres://mafia:mafia@localhost:5434/mafia"
+}

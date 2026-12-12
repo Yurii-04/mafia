@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+/* Google Meet–inspired design tokens (dark theme). */
+@theme {
+  --font-sans: var(--font-google-sans), ui-sans-serif, system-ui, sans-serif;
+
+  --color-meet-bg: #202124;
+  --color-meet-surface: #3c4043;
+  --color-meet-surface-hover: #4a4e51;
+  --color-meet-tile: #3c4043;
+  --color-meet-panel: #ffffff;
+  --color-meet-text: #e8eaed;
+  --color-meet-text-muted: #9aa0a6;
+  --color-meet-accent: #8ab4f8;
+  --color-meet-accent-strong: #1a73e8;
+  --color-meet-danger: #ea4335;
+  --color-meet-success: #34a853;
+  --color-meet-warning: #fbbc04;
+
+  --radius-tile: 0.75rem;
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--color-meet-bg);
+  color: var(--color-meet-text);
+}

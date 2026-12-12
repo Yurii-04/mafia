@@ -1,0 +1,26 @@
+name: ai-mafia
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: ai-mafia-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mafia
+      POSTGRES_PASSWORD: mafia
+      POSTGRES_DB: mafia
+    ports:
+      - "5434:5432" # 5432/5433 are taken by other local services
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mafia -d mafia"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Redis is not needed yet. When it is (multi-instance pub/sub, queues), add it here
+  # on a free host port (6379 is taken by another local project), e.g. "6380:6379".
+
+volumes:
+  pgdata:

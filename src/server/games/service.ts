@@ -1,0 +1,354 @@
+import {
+  DEFAULT_GAME_CONFIG,
+  defaultAction,
+  type GameEvent,
+  type GameState,
+  groupTarget,
+  type PlayerAction,
+  replay,
+  roleOf,
+  type Seat,
+  type SeatView,
+  type StoredEvent,
+  seatView,
+  seatVisibility,
+  startGame,
+  submitAction,
+  viewerFor,
+  visibleEvents,
+} from "@/core";
+import { createRng, shuffle } from "@/core/rng";
+import { type AgentBrain, type AgentDecision, getBrain, ScriptedBrain } from "../agents/brain";
+import { PERSONAS, personaById } from "../agents/personas";
+import type { AgentContext, AgentTask, TablePlayer } from "../agents/prompt";
+import {
+  appendGameEvents,
+  ConcurrencyError,
+  createGameRecord,
+  type LoadedGame,
+  loadGame,
+  type SeatRecord,
+  userName,
+} from "../db/games";
+
+// ---------------------------------------------------------------------------
+// Public API
+
+export async function createGame(userId: string): Promise<string> {
+  const config = DEFAULT_GAME_CONFIG;
+  const seed = Math.floor(Math.random() * 2 ** 31);
+  const events = startGame({ config, seed });
+  const state = replay(events);
+
+  const random = createRng(seed ^ 0x5bd1e995);
+  const humanSeat = 1 + Math.floor(random() * config.playerCount);
+  const personas = shuffle(PERSONAS, random);
+  if (personas.length < config.playerCount - 1) throw new Error("Not enough personas for this table");
+
+  const agentPersonas = [...personas];
+  const seats: SeatRecord[] = state.seats.map((s): SeatRecord => {
+    if (s.seat === humanSeat) return { seat: s.seat, role: s.role, controller: "human", userId };
+    const persona = agentPersonas.shift();
+    if (!persona) throw new Error("Not enough personas");
+    return { seat: s.seat, role: s.role, controller: "agent", personaId: persona.id };
+  });
+
+  return createGameRecord({ ownerId: userId, config, seats, events });
+}
+
+export interface PlayerInfo {
+  seat: Seat;
+  name: string;
+  /** Present for AI players: their face and voice. */
+  faceId: string | null;
+  voiceId: string | null;
+}
+
+export interface GameSnapshot {
+  gameId: string;
+  you: Seat;
+  players: PlayerInfo[];
+  view: SeatView;
+  /** Events visible to you with seq greater than `after`. */
+  events: StoredEvent[];
+  lastSeq: number;
+}
+
+export async function getSnapshot(gameId: string, userId: string, after = 0): Promise<GameSnapshot | null> {
+  const loaded = await loadGame(gameId, userId);
+  if (!loaded) return null;
+  const you = humanSeatOf(loaded, userId);
+  const state = replay(loaded.events);
+  const events = visibleEvents(loaded.events, viewerFor(state, you)).filter(
+    (e) => e.seq > after && e.type !== "agentNote",
+  );
+  if (hasAgentWork(loaded, state)) kickAgents(gameId);
+
+  const names = await tableNames(loaded);
+  return {
+    gameId,
+    you,
+    players: loaded.seats.map((s) => {
+      const persona = s.controller === "agent" ? personaById(s.personaId) : undefined;
+      return {
+        seat: s.seat,
+        name: names.find((n) => n.seat === s.seat)?.name ?? `#${s.seat}`,
+        faceId: persona?.faceId ?? null,
+        voiceId: persona?.voiceId ?? null,
+      };
+    }),
+    view: seatView(state, you),
+    events,
+    lastSeq: loaded.events.at(-1)?.seq ?? 0,
+  };
+}
+
+export class GameNotFoundError extends Error {}
+
+/** Applies the human's input; returns an error message for invalid input. */
+export async function submitHumanAction(
+  gameId: string,
+  userId: string,
+  action: PlayerAction,
+): Promise<string | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const loaded = await loadGame(gameId, userId);
+    if (!loaded) throw new GameNotFoundError(gameId);
+    const seat = humanSeatOf(loaded, userId);
+    const state = replay(loaded.events);
+    const result = submitAction(state, seat, action);
+    if (!result.ok) return result.error;
+    try {
+      await appendGameEvents(gameId, lastSeq(loaded), result.events, result.state.winner);
+      kickAgents(gameId);
+      return null;
+    } catch (error) {
+      if (!(error instanceof ConcurrencyError)) throw error;
+    }
+  }
+  throw new Error("Could not apply the action: the game is too busy");
+}
+
+// ---------------------------------------------------------------------------
+// Agent runner: one per game per process; repeats until only humans are awaited.
+
+interface RunnerState {
+  running: boolean;
+  dirty: boolean;
+}
+
+declare global {
+  var __mafiaRunners: Map<string, RunnerState> | undefined;
+}
+globalThis.__mafiaRunners ??= new Map();
+const runners: Map<string, RunnerState> = globalThis.__mafiaRunners;
+
+export function kickAgents(gameId: string): void {
+  const runner = runners.get(gameId) ?? { running: false, dirty: false };
+  runners.set(gameId, runner);
+  runner.dirty = true;
+  if (runner.running) return;
+  runner.running = true;
+  void (async () => {
+    try {
+      while (runner.dirty) {
+        runner.dirty = false;
+        while (await agentStep(gameId)) runner.dirty = false;
+      }
+    } catch (error) {
+      console.error(`[agents] game ${gameId} stopped:`, error);
+    } finally {
+      runner.running = false;
+      runners.delete(gameId);
+    }
+  })();
+}
+
+const brain: () => AgentBrain = getBrain;
+const scripted = new ScriptedBrain();
+
+interface PlannedTask {
+  seat: Seat;
+  task: AgentTask;
+}
+
+/** Runs one batch of agent decisions. Returns false when there is nothing for agents to do. */
+async function agentStep(gameId: string): Promise<boolean> {
+  const loaded = await loadGame(gameId);
+  if (loaded?.game.status !== "active") return false;
+  const state = replay(loaded.events);
+  if (state.winner) return false;
+
+  const tasks = plannedTasks(loaded, state);
+  if (tasks.length === 0) return false;
+
+  const players = await tableNames(loaded);
+  const decisions = await Promise.all(
+    tasks.map(async (t) => ({ ...t, decision: await decideSafely(loaded, state, players, t) })),
+  );
+
+  // Apply against the freshest state; another writer (the human) may have moved first.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = attempt === 0 ? loaded : await loadGame(gameId);
+    if (!current) return false;
+    const { events, state: next } = applyDecisions(replay(current.events), decisions);
+    if (events.length === 0) return true;
+    try {
+      await appendGameEvents(gameId, lastSeq(current), events, next.winner);
+      return true;
+    } catch (error) {
+      if (!(error instanceof ConcurrencyError)) throw error;
+    }
+  }
+  throw new Error("Could not append agent decisions");
+}
+
+function agentSeats(loaded: LoadedGame): Set<Seat> {
+  return new Set(loaded.seats.filter((s) => s.controller === "agent").map((s) => s.seat));
+}
+
+function hasAgentWork(loaded: LoadedGame, state: GameState): boolean {
+  return !state.winner && plannedTasks(loaded, state).length > 0;
+}
+
+function plannedTasks(loaded: LoadedGame, state: GameState): PlannedTask[] {
+  const agents = agentSeats(loaded);
+  return state.awaiting
+    .filter((r) => agents.has(r.seat))
+    .map((request) => ({ seat: request.seat, task: { kind: "request", request } }));
+}
+
+async function decideSafely(
+  loaded: LoadedGame,
+  state: GameState,
+  players: TablePlayer[],
+  { seat, task }: PlannedTask,
+): Promise<AgentDecision> {
+  if (task.request.kind === "shot") {
+    // Agents shoot whomever the mafia agreed on in the night chat.
+    return { action: { kind: "shot", target: groupTarget(state, "mafia") }, notes: null };
+  }
+
+  const record = loaded.seats.find((s) => s.seat === seat);
+  const persona = record?.controller === "agent" ? personaById(record.personaId) : undefined;
+  if (!persona) throw new Error(`No persona for seat ${seat}`);
+
+  const ctx: AgentContext = {
+    seat,
+    role: roleOf(state, seat),
+    persona,
+    config: state.config,
+    players,
+  };
+  const viewer = viewerFor(state, seat);
+  const seen = visibleEvents(loaded.events, viewer);
+  const notes =
+    [...seen].reverse().find((e): e is Extract<StoredEvent, { type: "agentNote" }> => e.type === "agentNote")
+      ?.payload.text ?? null;
+  const input = {
+    ctx,
+    task,
+    state,
+    events: seen.filter((e) => e.type !== "agentNote"),
+    notes,
+  };
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await brain().decide(input);
+    } catch (error) {
+      console.error(`[agents] seat ${seat} (${persona.name}) attempt ${attempt} failed:`, error);
+    }
+  }
+  return scripted.decide(input);
+}
+
+function applyDecisions(
+  initial: GameState,
+  decisions: (PlannedTask & { decision: AgentDecision })[],
+): { events: GameEvent[]; state: GameState } {
+  let state = initial;
+  const events: GameEvent[] = [];
+  const push = (r: { ok: true; events: GameEvent[]; state: GameState }) => {
+    events.push(...r.events);
+    state = r.state;
+  };
+
+  for (const { seat, task, decision } of decisions) {
+    const pending = state.awaiting.find((r) => r.seat === seat && r.kind === task.request.kind);
+    if (!pending) continue; // already answered or no longer relevant
+    let result = submitAction(state, seat, decision.action ?? defaultAction(pending));
+    if (!result.ok) result = submitAction(state, seat, defaultAction(pending));
+    if (result.ok) push(result);
+
+    if (decision.notes?.trim()) {
+      const note: GameEvent = {
+        type: "agentNote",
+        visibility: seatVisibility(seat),
+        payload: { seat, text: decision.notes.trim() },
+      };
+      events.push(note);
+    }
+  }
+  // Notes do not change the state, so `state` stays consistent with `events`.
+  return { events, state };
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+function humanSeatOf(loaded: LoadedGame, userId: string): Seat {
+  const seat = loaded.seats.find((s) => s.controller === "human" && s.userId === userId)?.seat;
+  if (seat === undefined) throw new GameNotFoundError(loaded.game.id);
+  return seat;
+}
+
+function lastSeq(loaded: LoadedGame): number {
+  return loaded.events.at(-1)?.seq ?? 0;
+}
+
+const nameCache = new Map<string, string>();
+
+async function tableNames(loaded: LoadedGame): Promise<TablePlayer[]> {
+  return Promise.all(
+    loaded.seats.map(async (s) => {
+      if (s.controller === "agent")
+        return { seat: s.seat, name: personaById(s.personaId)?.name ?? `#${s.seat}` };
+      let name = nameCache.get(s.userId);
+      if (!name) {
+        name = (await userName(s.userId)) ?? "Гравець";
+        nameCache.set(s.userId, name);
+      }
+      return { seat: s.seat, name };
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Speech audio
+
+export interface SpeechToVoice {
+  text: string;
+  voiceId: string;
+  locale: string;
+}
+
+/** A speech the user may hear, with the speaker's voice. Null if not visible or not an AI speaker. */
+export async function speechForUser(
+  gameId: string,
+  userId: string,
+  seq: number,
+): Promise<SpeechToVoice | null> {
+  const loaded = await loadGame(gameId, userId);
+  if (!loaded) return null;
+  const event = loaded.events.find((e) => e.seq === seq);
+  if (event?.type !== "speechGiven" || !event.payload.text) return null;
+  // Speeches are public; still check visibility in case that ever changes.
+  const state = replay(loaded.events);
+  if (visibleEvents([event], viewerFor(state, humanSeatOf(loaded, userId))).length === 0) return null;
+
+  const record = loaded.seats.find((s) => s.seat === event.payload.seat);
+  const persona = record?.controller === "agent" ? personaById(record.personaId) : undefined;
+  if (!persona) return null;
+  return { text: event.payload.text, voiceId: persona.voiceId, locale: loaded.game.config.locale };
+}
