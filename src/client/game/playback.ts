@@ -134,7 +134,8 @@ async function dwell(event: StoredEvent, audio: AudioCache, stopped: () => boole
   };
   if (event.type !== "gameOver" && voiced(event) && voiceOn() && !stopped()) {
     const text = event.type === "speechGiven" ? event.payload.text : "";
-    if (await audio.play(event.seq, text)) return;
+    const label = event.type === "speechGiven" ? `#${event.payload.seat}` : "host";
+    if (await audio.play(event.seq, text, label)) return;
   }
   const ms = fallback();
   if (ms) return wait(ms);
@@ -220,15 +221,30 @@ class AudioCache {
    * Resolves true when the clip played to the end (or was skipped), false if it could not play.
    * `text` sizes the buffer a streamed clip waits for before it starts.
    */
-  async play(seq: number, text: string): Promise<boolean> {
+  async play(seq: number, text: string, label: string): Promise<boolean> {
+    const presented = performance.now();
     const clip = await this.clip(seq);
     this.clips.delete(seq);
     if (!clip) return false;
-    return clip.kind === "stream" ? this.playStream(clip.stream, startLead(text)) : this.playFile(clip.url);
+    if (clip.kind === "file") return this.playFile(clip.url);
+    return this.playStream(clip.stream, startLead(text), (firstSound) => {
+      // Diagnostics for slow starts: how long the table sat silent before this clip was heard.
+      const waited = (performance.now() - presented) / 1000;
+      if (waited > 2) {
+        console.info(
+          `[voice] ${label} seq ${seq}: silent for ${waited.toFixed(1)} s (stream buffered ${firstSound.toFixed(1)} s, lead ${startLead(text).toFixed(1)} s, ${this.clips.size} clips queued)`,
+        );
+      }
+    });
   }
 
-  private async playStream(stream: PcmStream, lead: number): Promise<boolean> {
+  private async playStream(
+    stream: PcmStream,
+    lead: number,
+    onFirstSound: (s: number) => void,
+  ): Promise<boolean> {
     const playback = playPcm(this.context, this.output, stream, lead);
+    void playback.firstSoundAfter.then(onFirstSound);
     const onSkip = () => playback.stop();
     window.addEventListener("mafia:skip", onSkip);
     const ok = await playback.finished;

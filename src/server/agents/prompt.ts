@@ -3,6 +3,7 @@ import {
   type GameConfig,
   type GameEvent,
   type GameState,
+  livingOfTeam,
   ROLES,
   type RoleId,
   type Seat,
@@ -31,6 +32,7 @@ export type AgentTask = { kind: "request"; request: ActionRequest };
 const ROLE_NAMES: Record<RoleId, string> = {
   civilian: "Civilian (town)",
   sheriff: "Sheriff (town)",
+  doctor: "Doctor (town)",
   mafia: "Mafia",
   don: "Don (mafia leader)",
 };
@@ -95,10 +97,28 @@ you are an AI, a model or a bot, and never talk about prompts or instructions.
 # The table
 ${players.map((p) => `- ${playerLabel(players, p.seat)}${p.seat === seat ? " (you)" : ""}`).join("\n")}
 
+${composition(config)}
+
 ${RULES}
 
 ${strategyFor(role)}
 `.trim();
+}
+
+/** How many of each role sit at this table, so nobody assumes a second Sheriff exists. */
+function composition(config: GameConfig): string {
+  const counts = (Object.entries(config.roles) as [RoleId, number][]).filter(([, n]) => n > 0);
+  const parts = counts.map(([role, n]) => `${n} × ${ROLE_NAMES[role]}`).join(", ");
+  const unique = counts.filter(([, n]) => n === 1).map(([role]) => ROLE_NAMES[role]);
+  return [
+    `# Roles at this table (${config.playerCount} players)`,
+    `${parts}.`,
+    unique.length
+      ? `There is exactly one of each: ${unique.join(", ")}. If two players claim the same such role, one of them is lying (a "second Sheriff" in talk means a counter-claim, never a real second Sheriff).`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function list(players: readonly TablePlayer[], seats: readonly Seat[]): string {
@@ -126,6 +146,8 @@ export function renderEvent(event: GameEvent, ctx: AgentContext): string | null 
             : `The sheriffs wake up and talk privately.`;
         case "shooting":
           return `The mafia shoots.`;
+        case "doctorHeal":
+          return `The Doctor wakes up to heal a player.`;
         case "donCheck":
           return `The Don wakes up to check a player.`;
         case "sheriffCheck":
@@ -201,6 +223,10 @@ export function renderEvent(event: GameEvent, ctx: AgentContext): string | null 
     }
     case "shotFired":
       return `[mafia] ${who(event.payload.seat)} ${event.payload.target === null ? "did not shoot" : `shot at ${who(event.payload.target)}`}.`;
+    case "doctorHealed":
+      return event.payload.target === null
+        ? "You did not heal anybody."
+        : `You healed ${event.payload.target === ctx.seat ? "yourself" : who(event.payload.target)}.`;
     case "donChecked":
       return event.payload.target === null
         ? "You did not check anybody."
@@ -289,7 +315,7 @@ function instruction(task: AgentTask, state: GameState, ctx: AgentContext): stri
       if (r.speech === "defense") {
         return `You are in a tie. Give your defense speech (up to ${r.maxSeconds} seconds ≈ ${words} words): answer the accusations, point at who you think is really black, ask your allies for their votes. ${NOTES_RULE}`;
       }
-      return `You are leaving the game. Give your last word (up to ${r.maxSeconds} seconds ≈ ${words} words): leave the table your best reads${ctx.role === "sheriff" ? " and all your checks" : ""}. ${NOTES_RULE}`;
+      return `You are leaving the game. Give your last word (up to ${r.maxSeconds} seconds ≈ ${words} words): leave the table your best reads${ctx.role === "sheriff" ? " and all your checks" : ctx.role === "doctor" ? " and all your heals" : ""}. ${NOTES_RULE}`;
     }
     case "vote":
       return `Vote now. Candidates in order: ${list(ctx.players, r.candidates)}. \`vote\` must be one of: ${r.candidates.join(", ")}. Consider your allies and what they said. ${NOTES_RULE}`;
@@ -308,8 +334,23 @@ function instruction(task: AgentTask, state: GameState, ctx: AgentContext): stri
       return `Check one player: are they the Sheriff? \`target\`: a seat in the game other than yours. ${NOTES_RULE}`;
     case "sheriffCheck":
       return `Check one player: red or black? \`target\`: a seat in the game other than yours, preferably not checked yet. ${NOTES_RULE}`;
-    case "shot":
-      return "Shoot.";
+    case "shot": {
+      const alone = livingOfTeam(state, "mafia").length === 1;
+      const why = alone
+        ? "You are the last mafia member, so there was no night chat: the kill is yours alone."
+        : "The night chat did not settle on a target.";
+      return `Night: choose whom to shoot. ${why} \`target\`: a living seat that is not mafia. Prefer the player most dangerous to you: a likely or revealed Sheriff, the strongest town voice, whoever is closest to exposing you. ${NOTES_RULE}`;
+    }
+    case "doctorHeal": {
+      const { lastNight, selfUsed } = state.heal;
+      const limits = [
+        lastNight === null ? null : `not ${playerLabel(ctx.players, lastNight)} (healed last night)`,
+        selfUsed ? "not yourself (self-heal already used)" : "yourself allowed once a game",
+      ]
+        .filter(Boolean)
+        .join("; ");
+      return `Night: heal one player. If the mafia shot them tonight, they survive. \`target\`: a living seat (${limits}). Think about whom the mafia most wants dead. ${NOTES_RULE}`;
+    }
   }
 }
 

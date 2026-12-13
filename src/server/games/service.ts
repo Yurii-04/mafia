@@ -7,6 +7,7 @@ import {
   type GameEvent,
   type GameState,
   groupTarget,
+  isAlive,
   type PlayerAction,
   type RoleId,
   replay,
@@ -238,6 +239,14 @@ function plannedTasks(loaded: LoadedGame, state: GameState): PlannedTask[] {
     .map((request) => ({ seat: request.seat, task: { kind: "request", request } }));
 }
 
+/** The mafia leader's (first in the chat order) latest proposed target, if still in the game. */
+function leaderProposal(state: GameState): Seat | null {
+  const chat = state.chats.mafia;
+  const leader = chat?.order[0];
+  const target = leader === undefined ? null : (chat?.latest[leader]?.target ?? null);
+  return target !== null && isAlive(state, target) ? target : null;
+}
+
 async function decideSafely(
   loaded: LoadedGame,
   state: GameState,
@@ -245,8 +254,10 @@ async function decideSafely(
   { seat, task }: PlannedTask,
 ): Promise<AgentDecision> {
   if (task.request.kind === "shot") {
-    // Agents shoot whomever the mafia agreed on in the night chat.
-    return { action: { kind: "shot", target: groupTarget(state, "mafia") }, notes: null };
+    // Agents shoot whomever the mafia agreed on in the night chat, else the leader's last proposal.
+    // A lone mafioso has no chat (nobody to talk to) and decides alone below.
+    const target = groupTarget(state, "mafia") ?? leaderProposal(state);
+    if (target !== null) return { action: { kind: "shot", target }, notes: null };
   }
 
   const record = loaded.seats.find((s) => s.seat === seat);

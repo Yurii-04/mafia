@@ -35,6 +35,8 @@ export interface GameState {
   votes: Record<Seat, Seat | null>;
   eliminateAllVotes: Record<Seat, boolean>;
   shots: Record<Seat, Seat | null>;
+  /** The Doctor's heals: tonight's, last night's (cannot repeat) and whether they healed themself. */
+  heal: { tonight: Seat | null; lastNight: Seat | null; selfUsed: boolean };
   chats: Partial<Record<GroupId, ChatState>>;
   /** Open discussion: answers to the current hand raise. */
   hands: Record<Seat, boolean>;
@@ -108,6 +110,7 @@ function startState(event: Extract<GameEvent, { type: "gameStarted" }>): GameSta
     votes: {},
     eliminateAllVotes: {},
     shots: {},
+    heal: { tonight: null, lastNight: null, selfUsed: false },
     chats: {},
     hands: {},
     floor: null,
@@ -237,6 +240,12 @@ function applyInPlace(state: GameState, event: GameEvent): void {
       state.shots[event.payload.seat] = event.payload.target;
       return;
 
+    case "doctorHealed":
+      fulfil(state, event.payload.seat, "doctorHeal");
+      state.heal.tonight = event.payload.target;
+      if (event.payload.target === event.payload.seat) state.heal.selfUsed = true;
+      return;
+
     case "donChecked":
       fulfil(state, event.payload.seat, "donCheck");
       return;
@@ -262,8 +271,12 @@ function applyInPlace(state: GameState, event: GameEvent): void {
     case "voteResolved":
     case "votingSkipped":
     case "eliminateAllResolved":
-    case "nightResolved":
     case "agentNote":
+      return;
+
+    case "nightResolved":
+      state.heal.lastNight = state.heal.tonight;
+      state.heal.tonight = null;
       return;
   }
 }

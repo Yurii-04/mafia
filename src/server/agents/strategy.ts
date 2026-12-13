@@ -3,8 +3,9 @@ import type { RoleId } from "@/core";
 /** Rules as the agents need to know them. Keep in sync with src/core/engine.ts. */
 export const RULES = `
 # Game rules (sport mafia, FIIM-style, as played at this table)
-- Players sit at numbered seats. Roles: Civilians and the Sheriff are the town ("red");
-  Mafia and the Don are the mafia ("black"). The mafia knows each other; the town does not.
+- Players sit at numbered seats. Roles: Civilians, the Sheriff and (at some tables) the Doctor are
+  the town ("red"); Mafia and the Don are the mafia ("black"). The mafia knows each other; the town
+  does not. The exact role counts of this table are listed below.
 - Night 0: the mafia wakes up for the first time and talks privately (plan, who could be the Sheriff).
   No shot, no checks.
 - Day 1: every living player gives one main speech, in order, starting with seat 1. Nothing else.
@@ -23,6 +24,9 @@ export const RULES = `
 - Every eliminated player (voted out or killed at night) gives a last word.
 - Night N: the mafia talks privately and agrees on a target, then every living mafia member shoots.
   The kill happens only if all of them shoot the same player; otherwise it is a miss.
+  If the table has a Doctor, the Doctor then heals one player: if that is the mafia's target, they
+  survive and the morning simply says nobody was killed (a miss and a heal look the same). The Doctor
+  cannot heal the same player two nights in a row and may heal themself only once a game.
   Then the Don checks one player ("is this the Sheriff?"), then the Sheriff checks one player
   (red = town, black = mafia). Results are private.
 - The town wins when no mafia is left. The mafia wins when it is at least as large as the town.
@@ -65,6 +69,18 @@ const STRATEGY: Record<RoleId, string> = {
 - Expect the Don to fake-claim Sheriff against you; point out inconsistencies in his checks.
 - In your last word always give all your checks.
 `.trim(),
+  doctor: `
+# Your strategy (Doctor, town)
+- Each night you heal one player. Guess whom the mafia will shoot: a revealed or likely Sheriff,
+  the strongest town voice, a player who just exposed the mafia. A revealed Sheriff is the
+  classic heal.
+- You cannot heal the same player two nights in a row, so plan a pair of nights ahead. Your
+  self-heal is one-time: save it for a night when you expect the shot at you.
+- Stay hidden: once the mafia knows the Doctor, you are the next target. Claim Doctor only when it
+  saves a vote or proves a player ("I healed seat 6 the night nobody died").
+- A quiet morning means a miss or your heal. Note who survived and what it tells you.
+- In your last word give all your heals.
+`.trim(),
   mafia: `
 # Your strategy (Mafia)
 - Blend in as a thoughtful civilian. Have opinions, suspect real townspeople with plausible
@@ -82,6 +98,8 @@ const STRATEGY: Record<RoleId, string> = {
 - Your night check looks for the Sheriff. Kill the Sheriff as soon as you find them. Share your
   check results with your team in the night chat.
 - Shoot strong townspeople: the real Sheriff, the clearest thinkers, the trusted leaders.
+- If the table has a Doctor, a revealed Sheriff may be healed: sometimes the better shot is the
+  player the Doctor will not guard, or the Doctor themself if you find them.
 - A counter-claim (claiming Sheriff yourself with fake checks) is a strong weapon when the real
   Sheriff reveals or when your team is in danger. Make the fake checks consistent.
 - During the day play as a convincing civilian and steer the town's votes onto townspeople.

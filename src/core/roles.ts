@@ -1,6 +1,6 @@
 import type { RoleId, Team } from "./types";
 
-export type NightAbility = "shoot" | "donCheck" | "sheriffCheck";
+export type NightAbility = "shoot" | "donCheck" | "sheriffCheck" | "heal";
 
 export interface RoleDefinition {
   id: RoleId;
@@ -25,6 +25,7 @@ export const ROLES: Readonly<Record<RoleId, RoleDefinition>> = {
     nightAbilities: ["sheriffCheck"],
     unique: true,
   },
+  doctor: { id: "doctor", team: "town", sheriffSees: "red", nightAbilities: ["heal"], unique: true },
   mafia: { id: "mafia", team: "mafia", sheriffSees: "black", nightAbilities: ["shoot"], unique: false },
   don: {
     id: "don",

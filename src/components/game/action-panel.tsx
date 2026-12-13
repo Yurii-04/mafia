@@ -1,9 +1,10 @@
 "use client";
 
-import { Mic01Icon, MicOff01Icon, SentIcon } from "@hugeicons/core-free-icons";
+import { Mic01Icon, MicOff01Icon, Note01Icon, SentIcon } from "@hugeicons/core-free-icons";
 import { motion } from "motion/react";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
+import { useNotes } from "@/client/game/notes";
 import { selectMyRequest, useGame } from "@/client/game/store";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -39,6 +40,7 @@ function RequestForm({ request }: { request: ActionRequest }) {
     case "chatMessage":
       return <ChatForm />;
     case "shot":
+    case "doctorHeal":
     case "donCheck":
     case "sheriffCheck":
       return <TargetForm kind={request.kind} />;
@@ -139,6 +141,10 @@ function SpeechForm({ request }: { request: Extract<ActionRequest, { kind: "spee
   const choose = useGame((s) => s.choose);
   // Generous: people type slower than they talk, and long speeches get read anyway.
   const maxChars = Math.min(MAX_TEXT_LENGTH, request.maxSeconds * 80);
+  const notes = useNotes((s) => s.text.trim());
+  // The notes go in as they are, after anything already typed; the notepad keeps them.
+  const insertNotes = () =>
+    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${notes}` : notes).slice(0, maxChars));
 
   // "Виставляю п'ятого" in the text picks seat 5, unless a seat was picked by hand.
   const mentioned = request.canNominate ? nominationIn(text) : null;
@@ -186,6 +192,12 @@ function SpeechForm({ request }: { request: Extract<ActionRequest, { kind: "spee
         </div>
       )}
       <div className="mt-4 flex justify-end gap-2">
+        {notes && (
+          <Button variant="ghost" disabled={busy} onClick={insertNotes} className="mr-auto">
+            <Icon icon={Note01Icon} size={18} />
+            {t("insertNotes")}
+          </Button>
+        )}
         {debate && (
           <Button variant="secondary" disabled={busy} onClick={() => submit({ kind: "speech", text: "" })}>
             {t("pass")}
@@ -302,22 +314,34 @@ function EliminateAllForm({ candidates }: { candidates: Seat[] }) {
   );
 }
 
-function TargetForm({ kind }: { kind: "shot" | "donCheck" | "sheriffCheck" }) {
+function TargetForm({ kind }: { kind: "shot" | "doctorHeal" | "donCheck" | "sheriffCheck" }) {
   const t = useTranslations("actions");
   const view = useGame((s) => s.view);
   const you = useGame((s) => s.you);
   const { submit, busy, error } = useSubmit();
   const teamTarget = useGame((s) => s.table.teamTarget);
-  const seats = (view?.living ?? []).filter((s) => s !== you);
+  const living = view?.living ?? [];
+  const heal = view?.heal;
+  // The Doctor may pick themself (once a game) but not last night's patient.
+  const seats =
+    kind === "doctorHeal"
+      ? living.filter((s) => s !== heal?.lastNight && !(s === you && heal?.selfUsed))
+      : living.filter((s) => s !== you);
   const picked = useTablePick(seats, true, kind === "shot" ? teamTarget : null);
-  const title = { shot: t("shot"), donCheck: t("donCheck"), sheriffCheck: t("sheriffCheck") }[kind];
+  const title = {
+    shot: t("shot"),
+    doctorHeal: t("doctorHeal"),
+    donCheck: t("donCheck"),
+    sheriffCheck: t("sheriffCheck"),
+  }[kind];
+  const skip = kind === "shot" ? t("noShot") : kind === "doctorHeal" ? t("skipHeal") : t("skipCheck");
   return (
     <div>
       <Title>{title}</Title>
       <SeatChips seats={seats} selected={picked} />
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="secondary" disabled={busy} onClick={() => submit({ kind, target: null })}>
-          {kind === "shot" ? t("noShot") : t("skipCheck")}
+          {skip}
         </Button>
         <Button
           variant={kind === "shot" ? "danger" : "primary"}
@@ -339,23 +363,31 @@ function ChatForm() {
   const [text, setText] = useState("");
   const [ready, setReady] = useState(false);
   const you = useGame((s) => s.you);
-  const seats = (view?.living ?? []).filter((s) => s !== you);
-  const picked = useTablePick(seats);
+  const team = useGame((s) => s.table.team);
+  // Night 0 is for planning only: no target to pick.
+  const firstNight = useGame((s) => s.table.stage?.kind === "teamChat" && s.table.stage.round === 0);
+  const seats = firstNight ? [] : (view?.living ?? []).filter((s) => s !== you && !team.includes(s));
+  const picked = useTablePick(seats, seats.length > 0);
   return (
     <div>
       <Title>{t("teamChat")}</Title>
+      {firstNight && <div className="mb-2 text-sm text-meet-text-muted">{t("chatFirstNight")}</div>}
       <input
         value={text}
         onChange={(e) => setText(e.target.value.slice(0, 2000))}
         placeholder={t("chatPlaceholder")}
         className="h-11 w-full rounded-xl border border-white/15 bg-black/20 px-3 outline-none focus:border-meet-accent"
       />
-      <div className="mt-3 text-sm text-meet-text-muted">
-        {t("target")} · {t("pickOnTable")}
-      </div>
-      <div className="mt-2">
-        <SeatChips seats={seats} selected={picked} noneLabel={t("noTarget")} />
-      </div>
+      {!firstNight && (
+        <>
+          <div className="mt-3 text-sm text-meet-text-muted">
+            {t("target")} · {t("pickOnTable")}
+          </div>
+          <div className="mt-2">
+            <SeatChips seats={seats} selected={picked} noneLabel={t("noTarget")} />
+          </div>
+        </>
+      )}
       <div className="mt-4 flex items-center justify-end gap-3">
         <label className="flex items-center gap-2 text-sm">
           <input

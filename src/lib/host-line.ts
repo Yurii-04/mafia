@@ -20,6 +20,8 @@ export function hostLine(event: StoredEvent): HostLine | null {
           return s.round === 0 ? null : { key: s.group === "mafia" ? "teamChat" : "teamChatSheriff" };
         case "shooting":
           return { key: "shooting" };
+        case "doctorHeal":
+          return { key: "doctorHeal" };
         case "donCheck":
           return { key: "donCheck" };
         case "sheriffCheck":

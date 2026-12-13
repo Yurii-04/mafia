@@ -1,7 +1,16 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import * as z from "zod/v4";
-import { type GameEvent, type GameState, isAlive, type Locale, type PlayerAction, type Seat } from "@/core";
+import {
+  type GameEvent,
+  type GameState,
+  isAlive,
+  type Locale,
+  type PlayerAction,
+  roleOf,
+  type Seat,
+  teamOf,
+} from "@/core";
 import { type AgentContext, type AgentTask, systemPrompt, taskPrompt, transcript } from "./prompt";
 
 export interface DecideInput {
@@ -46,6 +55,8 @@ const SCHEMAS = {
   eliminateAll: z.object({ notes, eliminate: z.boolean() }),
   chat: z.object({ notes, message: z.string(), target: seat.nullable(), ready: z.boolean() }),
   check: z.object({ notes, target: seat }),
+  shot: z.object({ notes, target: seat.describe("Seat to shoot") }),
+  heal: z.object({ notes, target: seat.describe("Seat to heal (may be your own)") }),
 };
 
 type SchemaKey = keyof typeof SCHEMAS;
@@ -67,7 +78,9 @@ function schemaFor(task: AgentTask): SchemaKey | null {
     case "sheriffCheck":
       return "check";
     case "shot":
-      return null;
+      return "shot";
+    case "doctorHeal":
+      return "heal";
   }
 }
 
@@ -107,8 +120,10 @@ function toDecision(
     case "eliminateAll":
       return { action: { kind: "eliminateAll", eliminate: out.eliminate === true }, notes: notesOut };
     case "chatMessage": {
+      // A mafia chat never targets a teammate.
       const t = out.target;
-      const target = typeof t === "number" && isAlive(state, t) ? t : null;
+      const ally = typeof t === "number" && r.group === "mafia" && teamOf(roleOf(state, t)) === "mafia";
+      const target = typeof t === "number" && isAlive(state, t) && !ally ? t : null;
       return {
         action: { kind: "chatMessage", text: String(out.message ?? ""), target, ready: out.ready === true },
         notes: notesOut,
@@ -117,9 +132,24 @@ function toDecision(
     case "donCheck":
     case "sheriffCheck":
       return { action: { kind: r.kind, target: validTarget(out.target) }, notes: notesOut };
-    case "shot":
-      return { action: { kind: "shot", target: null }, notes: notesOut };
+    case "shot": {
+      // Never a teammate: the mafia knows its own.
+      const t = validTarget(out.target);
+      const teammate = t !== null && teamOf(roleOf(state, t)) === "mafia";
+      return { action: { kind: "shot", target: teammate ? null : t }, notes: notesOut };
+    }
+    case "doctorHeal":
+      return {
+        action: { kind: "doctorHeal", target: healTarget(state, ctx.seat, out.target) },
+        notes: notesOut,
+      };
   }
+}
+
+/** A seat the Doctor may heal tonight, or null. */
+function healTarget(state: GameState, self: Seat, t: unknown): Seat | null {
+  if (typeof t !== "number" || !isAlive(state, t) || t === state.heal.lastNight) return null;
+  return t === self && state.heal.selfUsed ? null : t;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,9 +170,15 @@ export class ClaudeBrain implements AgentBrain {
     const { ctx, task, state } = input;
 
     // Votes and checks are quick calls; speeches and chats get the configured effort.
-    const quick = ["vote", "handRaise", "eliminateAll", "donCheck", "sheriffCheck"].includes(
-      task.request.kind,
-    );
+    const quick = [
+      "vote",
+      "handRaise",
+      "eliminateAll",
+      "donCheck",
+      "sheriffCheck",
+      "shot",
+      "doctorHeal",
+    ].includes(task.request.kind);
     const history = transcript(input.events, ctx) || "(nothing yet)";
 
     const message = await this.client.beta.messages.parse({
@@ -295,7 +331,9 @@ export class ScriptedBrain implements AgentBrain {
           const chat = state.chats[r.group];
           const leader = chat?.order[0];
           const proposal = leader !== undefined ? (chat?.latest[leader]?.target ?? null) : null;
-          const target = chat?.round === 0 ? null : (proposal ?? pick(living, 4));
+          const outsiders =
+            r.group === "mafia" ? living.filter((s) => teamOf(roleOf(state, s)) !== "mafia") : living;
+          const target = chat?.round === 0 ? null : (proposal ?? pick(outsiders, 4));
           out = { message: target ? lines.propose(target) : lines.careful, target, ready: true };
           break;
         }
@@ -303,6 +341,19 @@ export class ScriptedBrain implements AgentBrain {
         case "sheriffCheck":
           out = { target: pick(living, 5) };
           break;
+        case "shot":
+          out = {
+            target: pick(
+              living.filter((s) => teamOf(roleOf(state, s)) !== "mafia"),
+              6,
+            ),
+          };
+          break;
+        case "doctorHeal": {
+          const options = [...living, ctx.seat].filter((s) => healTarget(state, ctx.seat, s) !== null);
+          out = { target: pick(options, 7) };
+          break;
+        }
         default:
           break;
       }

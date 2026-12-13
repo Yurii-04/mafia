@@ -21,8 +21,14 @@ const ROLES: RoleId[] = [
   "civilian",
 ];
 
+/** The FIIM table without a Doctor: most scenarios test the classic core. */
+const CLASSIC: GameConfig = {
+  ...DEFAULT_GAME_CONFIG,
+  roles: { don: 1, mafia: 2, sheriff: 1, doctor: 0, civilian: 6 },
+};
+
 /** Most scenarios test the FIIM core without the open discussion. */
-const NO_DEBATE: GameConfig = { ...DEFAULT_GAME_CONFIG, debate: { maxTurns: 0, maxPerPlayer: 2 } };
+const NO_DEBATE: GameConfig = { ...CLASSIC, debate: { maxTurns: 0, maxPerPlayer: 2 } };
 
 class Table {
   events: GameEvent[];
@@ -79,10 +85,18 @@ class Table {
     }
   }
 
-  night(shots: Record<Seat, Seat | null>, donCheck: Seat | null = null, sheriffCheck: Seat | null = null) {
+  night(
+    shots: Record<Seat, Seat | null>,
+    donCheck: Seat | null = null,
+    sheriffCheck: Seat | null = null,
+    heal: Seat | null = null,
+  ) {
     this.chat(shots);
     for (const r of [...this.state.awaiting]) {
       if (r.kind === "shot") this.act(r.seat, { kind: "shot", target: shots[r.seat] ?? null });
+    }
+    for (const r of [...this.state.awaiting]) {
+      if (r.kind === "doctorHeal") this.act(r.seat, { kind: "doctorHeal", target: heal });
     }
     for (const r of [...this.state.awaiting]) {
       if (r.kind === "donCheck") this.act(r.seat, { kind: "donCheck", target: donCheck });
@@ -122,8 +136,8 @@ describe("opening", () => {
   });
 
   it("deals roles from the seed when none are given", () => {
-    const a = startGame({ config: DEFAULT_GAME_CONFIG, seed: 42 });
-    const b = startGame({ config: DEFAULT_GAME_CONFIG, seed: 42 });
+    const a = startGame({ config: CLASSIC, seed: 42 });
+    const b = startGame({ config: CLASSIC, seed: 42 });
     expect(a).toEqual(b);
     const roles = replay(a).seats.map((s) => s.role);
     expect(roles.filter((r) => r === "civilian")).toHaveLength(6);
@@ -131,10 +145,10 @@ describe("opening", () => {
   });
 
   it("rejects invalid configs and role lists", () => {
-    expect(() => startGame({ config: { ...DEFAULT_GAME_CONFIG, playerCount: 9 }, seed: 1 })).toThrow(
+    expect(() => startGame({ config: { ...CLASSIC, playerCount: 9 }, seed: 1 })).toThrow(
       /Invalid game config/,
     );
-    expect(() => startGame({ config: DEFAULT_GAME_CONFIG, seed: 1, roles: ROLES.slice(1) })).toThrow();
+    expect(() => startGame({ config: CLASSIC, seed: 1, roles: ROLES.slice(1) })).toThrow();
   });
 });
 
@@ -150,6 +164,15 @@ describe("day", () => {
     expect(t.state.awaiting).toEqual([
       { kind: "speech", seat: 1, speech: "main", maxSeconds: 60, canNominate: true },
     ]);
+  });
+
+  it("has no targets on the first night", () => {
+    const t = new Table();
+    expect(t.state.stage).toMatchObject({ kind: "teamChat", round: 0 });
+    t.chat({ 1: 9, 2: 9, 3: 9 });
+    expect(t.last("chatMessageSent").payload.target).toBeNull();
+    expect(t.last("teamChatEnded").payload.target).toBeNull();
+    expect(t.state.stage.kind).toBe("discussion");
   });
 
   it("eliminates a single nominee without a vote, even on day 1", () => {
@@ -387,7 +410,7 @@ describe("night chat", () => {
 describe("open discussion", () => {
   /** Day 1 with no nominations, a quiet night, then day 2 opens with the discussion. */
   function toDay2(maxTurns = 8, maxPerPlayer = 2): Table {
-    const t = new Table({ ...DEFAULT_GAME_CONFIG, debate: { maxTurns, maxPerPlayer } });
+    const t = new Table({ ...CLASSIC, debate: { maxTurns, maxPerPlayer } });
     t.passNightZero();
     expect(t.state.stage.kind).toBe("discussion"); // day 1: speeches only
     t.speakAll();
@@ -410,7 +433,7 @@ describe("open discussion", () => {
   });
 
   it("forgets yesterday's nominees before the day-2 discussion", () => {
-    const t = new Table({ ...DEFAULT_GAME_CONFIG });
+    const t = new Table({ ...CLASSIC });
     t.passNightZero();
     t.speakAll({ 3: 7 });
     t.act(7, { kind: "speech", text: "Я мирний!" });
@@ -473,7 +496,7 @@ describe("game end", () => {
     const config: GameConfig = {
       ...NO_DEBATE,
       playerCount: 6,
-      roles: { don: 1, mafia: 0, sheriff: 1, civilian: 4 },
+      roles: { don: 1, mafia: 0, sheriff: 1, doctor: 0, civilian: 4 },
     };
     const t = new Table(config, roles);
     t.passNightZero();
@@ -489,7 +512,7 @@ describe("game end", () => {
     const config: GameConfig = {
       ...NO_DEBATE,
       playerCount: 6,
-      roles: { don: 1, mafia: 1, sheriff: 1, civilian: 3 },
+      roles: { don: 1, mafia: 1, sheriff: 1, doctor: 0, civilian: 3 },
     };
     const t = new Table(config, roles);
     t.passNightZero();
@@ -499,6 +522,101 @@ describe("game end", () => {
     t.act(5, { kind: "speech", text: "" }); // 2 vs 2
     expect(t.state.winner).toBe("mafia");
     expect(t.state.awaiting).toEqual([]);
+  });
+});
+
+/** The default table has a Doctor in place of one civilian. */
+const WITH_DOCTOR: GameConfig = DEFAULT_GAME_CONFIG;
+
+describe("doctor", () => {
+  // Seats: 1 Don, 2–3 Mafia, 4 Sheriff, 5 Doctor, 6–10 Civilians.
+  const DOCTOR_ROLES: RoleId[] = [
+    "don",
+    "mafia",
+    "mafia",
+    "sheriff",
+    "doctor",
+    ...Array<RoleId>(5).fill("civilian"),
+  ];
+  const config: GameConfig = { ...WITH_DOCTOR, debate: { maxTurns: 0, maxPerPlayer: 2 } };
+
+  /** Day 1 with no nominations, so night 1 starts. */
+  function toNight1(): Table {
+    const t = new Table(config, DOCTOR_ROLES);
+    t.passNightZero();
+    t.speakAll();
+    return t;
+  }
+
+  it("wakes after the shot, before the Don, privately", () => {
+    const t = toNight1();
+    t.chat({ 1: 7, 2: 7, 3: 7 });
+    for (const seat of [1, 2, 3]) t.act(seat, { kind: "shot", target: 7 });
+    expect(t.state.stage).toEqual({ kind: "doctorHeal", round: 1 });
+    expect(t.state.awaiting).toEqual([{ kind: "doctorHeal", seat: 5 }]);
+    t.act(5, { kind: "doctorHeal", target: 8 });
+    expect(t.last("doctorHealed").visibility).toBe("seat:5");
+    expect(t.state.stage.kind).toBe("donCheck");
+  });
+
+  it("saves the mafia's target; the table only hears that nobody died", () => {
+    const t = toNight1();
+    t.night({ 1: 7, 2: 7, 3: 7 }, null, null, 7);
+    expect(t.last("nightResolved").payload).toEqual({ killed: null });
+    expect(t.state.seats[6]?.alive).toBe(true);
+  });
+
+  it("does not stop a kill on someone else", () => {
+    const t = toNight1();
+    t.night({ 1: 7, 2: 7, 3: 7 }, null, null, 8);
+    expect(t.last("nightResolved").payload).toEqual({ killed: 7 });
+  });
+
+  it("cannot heal the same player two nights in a row", () => {
+    const t = toNight1();
+    t.night({ 1: 7, 2: 7, 3: 7 }, null, null, 7);
+    t.speakAll();
+    t.chat({ 1: 8, 2: 8, 3: 8 });
+    for (const seat of [1, 2, 3]) t.act(seat, { kind: "shot", target: 8 });
+    expect(seatView(t.state, 5).heal).toEqual({ lastNight: 7, selfUsed: false });
+    expect(submitAction(t.state, 5, { kind: "doctorHeal", target: 7 })).toMatchObject({ ok: false });
+    t.act(5, { kind: "doctorHeal", target: 8 });
+  });
+
+  it("heals themself only once a game", () => {
+    const t = toNight1();
+    t.night({}, null, null, 5); // the mafia misses; the Doctor heals themself
+    t.speakAll();
+    t.night({}, null, null, 6);
+    t.speakAll();
+    t.chat();
+    for (const r of [...t.state.awaiting]) t.act(r.seat, { kind: "shot", target: null });
+    expect(seatView(t.state, 5).heal).toEqual({ lastNight: 6, selfUsed: true });
+    expect(submitAction(t.state, 5, { kind: "doctorHeal", target: 5 })).toMatchObject({ ok: false });
+  });
+
+  it("is still announced at night once the Doctor is out, so nobody learns it", () => {
+    const t = toNight1();
+    t.night({ 1: 5, 2: 5, 3: 5 }); // the Doctor is shot
+    t.act(5, { kind: "speech", text: "Прощавайте" });
+    t.speakAll();
+    t.chat({ 1: 7, 2: 7, 3: 7 });
+    for (const r of [...t.state.awaiting]) t.act(r.seat, { kind: "shot", target: 7 });
+    const announced = t.events.some(
+      (e) =>
+        e.type === "stageStarted" && e.payload.stage.kind === "doctorHeal" && e.payload.stage.round === 2,
+    );
+    expect(announced).toBe(true);
+    expect(t.state.stage.kind).toBe("donCheck"); // nobody to wake, the night goes on
+  });
+
+  it("has no night step at a table without a Doctor", () => {
+    const t = new Table();
+    t.passNightZero();
+    t.speakAll();
+    t.chat({ 1: 7, 2: 7, 3: 7 });
+    for (const seat of [1, 2, 3]) t.act(seat, { kind: "shot", target: 7 });
+    expect(t.state.stage.kind).toBe("donCheck");
   });
 });
 
@@ -529,6 +647,12 @@ describe("random full games", () => {
         const others = living.filter((s) => s !== seat);
         return { kind: req.kind, target: others.length ? pick(others) : null };
       }
+      case "doctorHeal": {
+        const allowed = living.filter(
+          (s) => s !== state.heal.lastNight && !(s === seat && state.heal.selfUsed),
+        );
+        return { kind: "doctorHeal", target: allowed.length && random() < 0.9 ? pick(allowed) : null };
+      }
       default:
         return defaultAction(req);
     }
@@ -536,7 +660,9 @@ describe("random full games", () => {
 
   it.each(Array.from({ length: 200 }, (_, i) => i + 1))("seed %i ends with a correct winner", (seed) => {
     const random = createRng(seed);
-    const events = startGame({ config: DEFAULT_GAME_CONFIG, seed });
+    // Every other game is the classic table without a Doctor.
+    const config = seed % 2 === 0 ? WITH_DOCTOR : CLASSIC;
+    const events = startGame({ config, seed });
     let state = replay(events);
 
     for (let steps = 0; state.stage.kind !== "gameOver"; steps++) {

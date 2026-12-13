@@ -51,7 +51,7 @@ export const MAX_PLAYERS = 12;
 export const DEFAULT_GAME_CONFIG: GameConfig = {
   locale: "uk",
   playerCount: 10,
-  roles: { don: 1, mafia: 2, sheriff: 1, civilian: 6 },
+  roles: { don: 1, mafia: 2, sheriff: 1, doctor: 1, civilian: 5 },
   rules: { tieBreak: "carCrash", firstDaySingleNomineeSkip: false, bestMove: false, fouls: false },
   speech: { mainSeconds: 60, defenseSeconds: 30, lastWordSeconds: 60, debateSeconds: 20 },
   nightChat: { maxRounds: 3 },

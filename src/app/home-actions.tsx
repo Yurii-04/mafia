@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import type { RoleId } from "@/core";
 import { authClient } from "@/lib/auth-client";
 
-const CHOICES: (RoleId | null)[] = [null, "civilian", "sheriff", "mafia", "don"];
+const CHOICES: (RoleId | null)[] = [null, "civilian", "sheriff", "doctor", "mafia", "don"];
 
 export function HomeActions() {
   const t = useTranslations("home");

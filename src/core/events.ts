@@ -24,6 +24,8 @@ export type Stage =
   /** A night group talks privately; `order` is the speaking order (leader first). */
   | { kind: "teamChat"; round: number; group: GroupId; order: Seat[] }
   | { kind: "shooting"; round: number }
+  /** The Doctor (if the table has one) heals a player; announced even when the Doctor is out. */
+  | { kind: "doctorHeal"; round: number }
   | { kind: "donCheck"; round: number }
   | { kind: "sheriffCheck"; round: number }
   | { kind: "discussion"; round: number; order: Seat[] }
@@ -48,6 +50,7 @@ export type ActionRequest =
   | { kind: "eliminateAll"; seat: Seat; candidates: Seat[] }
   | { kind: "chatMessage"; seat: Seat; group: GroupId }
   | { kind: "shot"; seat: Seat }
+  | { kind: "doctorHeal"; seat: Seat }
   | { kind: "donCheck"; seat: Seat }
   | { kind: "sheriffCheck"; seat: Seat };
 
@@ -64,6 +67,8 @@ export type PlayerAction =
   /** `target`: whom this player proposes to act on; `ready`: agrees to finish talking. */
   | { kind: "chatMessage"; text: string; target: Seat | null; ready: boolean }
   | { kind: "shot"; target: Seat | null }
+  /** Not the same player two nights in a row; yourself at most once a game. */
+  | { kind: "doctorHeal"; target: Seat | null }
   | { kind: "donCheck"; target: Seat | null }
   | { kind: "sheriffCheck"; target: Seat | null };
 
@@ -110,6 +115,7 @@ export type GameEvent =
     >
   | EventOf<"teamChatEnded", { group: GroupId; agreed: boolean; target: Seat | null }>
   | EventOf<"shotFired", { seat: Seat; target: Seat | null }>
+  | EventOf<"doctorHealed", { seat: Seat; target: Seat | null }>
   | EventOf<"donChecked", { seat: Seat; target: Seat | null; isSheriff: boolean | null }>
   | EventOf<"sheriffChecked", { seat: Seat; target: Seat | null; isMafia: boolean | null }>
   | EventOf<"nightResolved", { killed: Seat | null }>

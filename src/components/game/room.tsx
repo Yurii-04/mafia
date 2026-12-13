@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useNotes } from "@/client/game/notes";
 import { useGameLoop, usePresenter } from "@/client/game/playback";
 import { useGame } from "@/client/game/store";
 import { ActionPanel } from "./action-panel";
@@ -27,6 +28,7 @@ function useRoleSeen(gameId: string): [boolean, () => void] {
 export function Room({ gameId }: { gameId: string }) {
   useGameLoop(gameId);
   usePresenter(gameId);
+  useEffect(() => useNotes.getState().load(gameId), [gameId]);
   const joined = useGame((s) => s.joined);
   const myRole = useGame((s) => s.table.myRole);
   const [roleSeen, setRoleSeen] = useRoleSeen(gameId);

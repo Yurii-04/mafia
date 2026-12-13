@@ -41,6 +41,8 @@ export interface SeatView {
   winner: Team | null;
   /** All roles, once the game is over or once you are out of it. */
   roles: RoleId[] | null;
+  /** For the Doctor: whom they cannot heal tonight and whether their self-heal is used. */
+  heal: { lastNight: Seat | null; selfUsed: boolean } | null;
 }
 
 export function seatView(state: GameState, seat: Seat): SeatView {
@@ -64,5 +66,6 @@ export function seatView(state: GameState, seat: Seat): SeatView {
       .map((r) => r.seat),
     winner: state.winner,
     roles: state.winner || !isAlive(state, seat) ? state.seats.map((s) => s.role) : null,
+    heal: role === "doctor" ? { lastNight: state.heal.lastNight, selfUsed: state.heal.selfUsed } : null,
   };
 }

@@ -5,7 +5,7 @@ export const HOST_SEAT: Seat = 0;
 
 export type Team = "town" | "mafia";
 
-export type RoleId = "civilian" | "sheriff" | "mafia" | "don";
+export type RoleId = "civilian" | "sheriff" | "doctor" | "mafia" | "don";
 
 /** Who makes decisions for a seat. The core treats both the same way. */
 export type Controller = "human" | "agent";

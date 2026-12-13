@@ -63,7 +63,9 @@ export function TableView({ overlay }: { overlay?: ReactNode }) {
     const m = new Map<Seat, { text: string; tone: "red" | "black" | "info" }>();
     for (const c of table.checks) {
       const text = t(
-        { red: "red", black: "black", sheriff: "isSheriff", notSheriff: "notSheriff" }[c.result],
+        { red: "red", black: "black", sheriff: "isSheriff", notSheriff: "notSheriff", healed: "healed" }[
+          c.result
+        ],
       );
       m.set(c.target, { text, tone: c.result === "red" ? "red" : c.result === "black" ? "black" : "info" });
     }

@@ -21,7 +21,7 @@ export interface ChatLine {
   ready: boolean;
 }
 
-export type CheckResult = "red" | "black" | "sheriff" | "notSheriff";
+export type CheckResult = "red" | "black" | "sheriff" | "notSheriff" | "healed";
 
 export type ChronicleEntry =
   | { seq: number; kind: "host"; line: HostLine }
@@ -73,6 +73,7 @@ export const NIGHT_STAGES = new Set<Stage["kind"]>([
   "night",
   "teamChat",
   "shooting",
+  "doctorHeal",
   "donCheck",
   "sheriffCheck",
 ]);
@@ -147,6 +148,15 @@ export function applyToTable(table: TableState, event: StoredEvent): TableState 
         t.checks = [
           ...t.checks,
           { target: event.payload.target, result: event.payload.isSheriff ? "sheriff" : "notSheriff" },
+        ];
+      }
+      break;
+    case "doctorHealed":
+      if (event.payload.target !== null) {
+        // Only the latest heal matters for the mark on the tile.
+        t.checks = [
+          ...t.checks.filter((c) => c.result !== "healed"),
+          { target: event.payload.target, result: "healed" },
         ];
       }
       break;

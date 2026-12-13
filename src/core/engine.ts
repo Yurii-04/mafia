@@ -136,6 +136,8 @@ export function defaultAction(req: ActionRequest): PlayerAction {
       return { kind: "chatMessage", text: "", target: null, ready: true };
     case "shot":
       return { kind: "shot", target: null };
+    case "doctorHeal":
+      return { kind: "doctorHeal", target: null };
     case "donCheck":
       return { kind: "donCheck", target: null };
     case "sheriffCheck":
@@ -220,11 +222,14 @@ function answerEvents(state: GameState, req: ActionRequest, action: PlayerAction
       }
       if (typeof action.ready !== "boolean") return "ready must be a boolean";
       const { group } = req;
+      // The first night is only for getting acquainted and planning: nobody can be targeted yet.
+      const firstNight = state.stage.kind === "teamChat" && state.stage.round === 0;
+      const target = firstNight ? null : action.target;
       return [
         {
           type: "chatMessageSent",
           visibility: groupVisibility(group),
-          payload: { seat, group, text, target: action.target, ready: action.ready },
+          payload: { seat, group, text, target, ready: action.ready },
         },
       ];
     }
@@ -236,6 +241,16 @@ function answerEvents(state: GameState, req: ActionRequest, action: PlayerAction
       return [
         { type: "shotFired", visibility: groupVisibility("mafia"), payload: { seat, target: action.target } },
       ];
+
+    case "doctorHeal": {
+      const target = action.target;
+      if (target !== null) {
+        if (!isAlive(state, target)) return `Seat ${target} is not in the game`;
+        if (target === state.heal.lastNight) return "Cannot heal the same player two nights in a row";
+        if (target === seat && state.heal.selfUsed) return "You can heal yourself only once a game";
+      }
+      return [{ type: "doctorHealed", visibility: own, payload: { seat, target } }];
+    }
 
     case "donCheck": {
       const error = checkTarget(state, seat, action.target);
@@ -310,10 +325,16 @@ function nextEvents(state: GameState): GameEvent[] {
     }
 
     case "shooting":
-      return [
-        stage({ kind: "donCheck", round: st.round }),
-        ...livingWithRole(state, "don").map((seat) => request({ kind: "donCheck", seat })),
-      ];
+      if ((state.config.roles.doctor ?? 0) > 0) {
+        return [
+          stage({ kind: "doctorHeal", round: st.round }),
+          ...livingWithRole(state, "doctor").map((seat) => request({ kind: "doctorHeal", seat })),
+        ];
+      }
+      return donCheck(state, st.round);
+
+    case "doctorHeal":
+      return donCheck(state, st.round);
 
     case "donCheck":
       // Several sheriffs talk first; a single sheriff (the usual table) goes straight to the check.
@@ -364,6 +385,13 @@ function nextEvents(state: GameState): GameEvent[] {
     case "gameOver":
       return [];
   }
+}
+
+function donCheck(state: GameState, round: number): GameEvent[] {
+  return [
+    stage({ kind: "donCheck", round }),
+    ...livingWithRole(state, "don").map((seat) => request({ kind: "donCheck", seat })),
+  ];
 }
 
 function sheriffCheck(state: GameState, round: number): GameEvent[] {
@@ -497,7 +525,9 @@ function resolveNight(state: GameState, round: number): GameEvent[] {
   const shooters = livingOfTeam(state, "mafia");
   const targets = shooters.map((seat) => state.shots[seat] ?? null);
   const first = targets[0] ?? null;
-  const killed = first !== null && targets.every((t) => t === first) && isAlive(state, first) ? first : null;
+  const hit = first !== null && targets.every((t) => t === first) && isAlive(state, first) ? first : null;
+  // The Doctor's heal saves the target; the table only learns that nobody died.
+  const killed = hit !== null && hit === state.heal.tonight ? null : hit;
 
   const events: GameEvent[] = [{ type: "nightResolved", visibility: "public", payload: { killed } }];
   if (killed === null) return [...events, ...startDay(state, round + 1)];

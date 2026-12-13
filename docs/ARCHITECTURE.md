@@ -126,8 +126,11 @@ main speech ≤ 60 s (agent chooses length), defense 30 s, last word 60 s.
 4. **Car crash** on a tie: 30 s defenses, revote; tie again → vote "eliminate all tied"
    (more than half of the living → all leave, else nobody).
 5. **Last word** for every eliminated player.
-6. **Night N.** The mafia first talk in the night chat (up to `nightChat.maxRounds` messages each; ends early when all are ready with the same target). Then: kill only if every living mafioso picks the same target (AI mafia follow the Don's
-   order). Don checks for the Sheriff; Sheriff checks black/red.
+6. **Night N.** The mafia first talk in the night chat (up to `nightChat.maxRounds` messages each; ends early when all are ready with the same target). Then: kill only if every living mafioso picks the same target (AI mafia shoot the chat's
+   agreed target, else the leader's last proposal; a lone mafioso has no chat and chooses alone). On night 0 the chat only plans: no targets.
+   **Doctor** (`roles.doctor`, 1 by default in place of a sixth civilian; 0 gives the classic FIIM table): heals one
+   player after the shot; a healed target survives and the morning only says nobody died. Not the same player two
+   nights in a row; themself once a game. Don checks for the Sheriff; Sheriff checks black/red.
 7. **Morning.** Result announced; the killed player has a last word.
 8. **Win**: town when no mafia remain; mafia when mafia ≥ town.
 
@@ -142,12 +145,12 @@ seatView(state, seat), visibleEvents(events, viewer)            // what one seat
 ```
 
 - The state holds `awaiting: ActionRequest[]`: speech, vote, eliminateAll, mafiaPlan, shot,
-  donCheck, sheriffCheck. Several can be open at once (all votes, all mafia shots).
+  doctorHeal, donCheck, sheriffCheck. Several can be open at once (all votes, all mafia shots).
 - `submitAction` validates the answer, appends its events and, once nothing is pending, runs the
   automatic steps (resolutions, stage changes, host-worthy events) until the next requests.
 - Stages: setup → night 0 (mafiaMeeting) → discussion → voting / defense / eliminateAllVote →
-  lastWords → night N (shooting → donCheck → sheriffCheck) → lastWords of the killed → discussion …
-  → gameOver. Night stages are announced even when the Don or Sheriff is dead, so nothing leaks.
+  lastWords → night N (shooting → doctorHeal → donCheck → sheriffCheck) → lastWords of the killed → discussion …
+  → gameOver. Night stages are announced even when the Doctor, Don or Sheriff is dead, so nothing leaks.
 - Votes are recorded privately (`seat:N`) and published together in `voteResolved`.
 - The core knows nothing about humans, agents, audio or time. The GameService fulfils agent
   requests with Claude and the client paces playback of the public events.

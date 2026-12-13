@@ -19,6 +19,7 @@ const ActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("shot"), target }),
   z.object({ kind: z.literal("donCheck"), target }),
   z.object({ kind: z.literal("sheriffCheck"), target }),
+  z.object({ kind: z.literal("doctorHeal"), target }),
 ]);
 
 /** The signed-in player answers the request addressed to their seat. */
