@@ -1,82 +1,78 @@
-/**
- * ElevenLabs text-to-speech over plain HTTP (keys stay on the server).
- * `pcm_16000` is what Simli expects for lip-sync; `mp3_44100_128` is for plain playback.
- */
-export type AudioFormat = "pcm_16000" | "mp3_44100_128";
+import {
+  PCM_CONTENT_TYPE,
+  type SpeakInput,
+  type SpokenAudio,
+  type VoiceOutput,
+  type VoiceProvider,
+  VoiceSynthesisError,
+  VoiceUnavailableError,
+} from "./provider.ts";
 
+/** ElevenLabs text-to-speech over plain HTTP (keys stay on the server). */
 export const ELEVENLABS_API = "https://api.elevenlabs.io";
 
-export function elevenLabsKey(): string | null {
-  return process.env.ELEVENLABS_API_KEY || null;
-}
-
-export function ttsModel(): string {
-  return process.env.ELEVENLABS_MODEL || "eleven_v4";
-}
-
-/** The host's voice: a premade voice no persona uses (Daniel, a steady broadcaster). */
-export function hostVoiceId(): string {
-  return process.env.ELEVENLABS_HOST_VOICE || "onwK4e9ZLuTAKqWW03F9";
-}
+const FORMATS: Record<VoiceOutput, { format: string; contentType: string }> = {
+  pcm16k: { format: "pcm_16000", contentType: PCM_CONTENT_TYPE },
+  playback: { format: "mp3_44100_128", contentType: "audio/mpeg" },
+  stream: { format: "mp3_44100_128", contentType: "audio/mpeg" },
+};
 
 /** Only these models accept an enforced `language_code`. */
 const LANGUAGE_ENFORCING = new Set(["eleven_flash_v2_5", "eleven_turbo_v2_5"]);
 
-export interface SpeakInput {
-  text: string;
-  voiceId: string;
-  format?: AudioFormat;
-  /** ISO 639-1, e.g. "uk". */
-  language?: string;
-  model?: string;
-  signal?: AbortSignal;
+function elevenLabsKey(): string | null {
+  return process.env.ELEVENLABS_API_KEY || null;
 }
 
-export class ElevenLabsError extends Error {
-  constructor(
-    readonly status: number,
-    readonly body: string,
-  ) {
-    super(`ElevenLabs ${status}: ${body.slice(0, 300)}`);
-  }
-
-  /** The account ran out of credits. */
-  get quotaExceeded(): boolean {
-    return this.body.includes("quota_exceeded");
-  }
+function ttsModel(): string {
+  return process.env.ELEVENLABS_MODEL || "eleven_v4";
 }
 
-/** Streams synthesized speech. The response body is the audio stream. */
-export async function speak({
-  text,
-  voiceId,
-  format = "pcm_16000",
-  language = "uk",
-  model = ttsModel(),
-  signal,
-}: SpeakInput): Promise<Response> {
+export const elevenLabs: VoiceProvider = {
+  id: "elevenlabs",
+  inlineCues: false,
+  configured: () => elevenLabsKey() !== null,
+  /** A premade voice no persona uses (Daniel, a steady broadcaster). */
+  hostVoiceId: () => process.env.ELEVENLABS_HOST_VOICE || "onwK4e9ZLuTAKqWW03F9",
+  speak,
+};
+
+/** Streams synthesized speech. */
+async function speak({ text, voiceId, output, language, signal }: SpeakInput): Promise<SpokenAudio> {
   const key = elevenLabsKey();
   if (!key) throw new Error("ELEVENLABS_API_KEY is not set");
+  const model = ttsModel();
+  const { format, contentType } = FORMATS[output];
 
   const url = new URL(`/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream`, ELEVENLABS_API);
   url.searchParams.set("output_format", format);
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "xi-api-key": key, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      text,
-      model_id: model,
-      ...(LANGUAGE_ENFORCING.has(model) ? { language_code: language } : {}),
-      // Numbers and abbreviations are read out as words.
-      apply_text_normalization: "on",
-      voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.25, use_speaker_boost: true },
-    }),
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "xi-api-key": key, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text,
+        model_id: model,
+        ...(LANGUAGE_ENFORCING.has(model) ? { language_code: language } : {}),
+        // Numbers and abbreviations are read out as words.
+        apply_text_normalization: "on",
+        voice_settings: { stability: 0.45, similarity_boost: 0.8, style: 0.25, use_speaker_boost: true },
+      }),
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new VoiceUnavailableError("offline", "ElevenLabs is unreachable", { cause: error });
+  }
 
   if (!response.ok || !response.body) {
-    throw new ElevenLabsError(response.status, await response.text().catch(() => ""));
+    const body = await response.text().catch(() => "");
+    if (body.includes("quota_exceeded")) {
+      throw new VoiceUnavailableError("quota", "ElevenLabs credits ran out");
+    }
+    throw new VoiceSynthesisError("elevenlabs", response.status, body);
   }
-  return response;
+  return { body: response.body, contentType };
 }

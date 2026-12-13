@@ -1,4 +1,4 @@
-import type { Seat, StoredEvent } from "@/core";
+import type { Locale, Seat, StoredEvent } from "@/core";
 
 /** A host line: a message key in the `host` namespace plus its parameters. */
 export interface HostLine {
@@ -70,7 +70,9 @@ export function hostLine(event: StoredEvent): HostLine | null {
   }
 }
 
+const NUMBER_WORD: Record<Locale, string> = { uk: "номер ", ru: "номер ", en: "number " };
+
 /** Spoken form of a host line: "№3" reads as "номер 3". */
-export function spokenHostText(text: string): string {
-  return text.replace(/№\s*/g, "номер ");
+export function spokenHostText(text: string, locale: Locale): string {
+  return text.replace(/№\s*/g, NUMBER_WORD[locale]);
 }

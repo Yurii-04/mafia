@@ -7,3 +7,6 @@ next-env.d.ts
 *.tsbuildinfo
 .voice-samples
 .DS_Store
+.idea
+# Reference clips of other people's voices: keep them out of git
+/voices/

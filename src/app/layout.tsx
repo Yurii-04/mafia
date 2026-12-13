@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Google_Sans } from "next/font/google";
 import { NextIntlClientProvider } from "next-intl";
+import { getLocale, getTranslations } from "next-intl/server";
 import "./globals.css";
 
 const googleSans = Google_Sans({
@@ -10,14 +11,14 @@ const googleSans = Google_Sans({
   display: "swap",
 });
 
-export const metadata: Metadata = {
-  title: "Мафія",
-  description: "Спортивна мафія з AI-гравцями",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("app");
+  return { title: t("title"), description: t("tagline") };
+}
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="uk" className={googleSans.variable}>
+    <html lang={await getLocale()} className={googleSans.variable}>
       <body className="font-sans antialiased">
         <NextIntlClientProvider>{children}</NextIntlClientProvider>
       </body>

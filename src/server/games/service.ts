@@ -3,6 +3,7 @@ import {
   DEFAULT_GAME_CONFIG,
   dealRoles,
   defaultAction,
+  type GameConfig,
   type GameEvent,
   type GameState,
   groupTarget,
@@ -21,10 +22,11 @@ import {
   visibleEvents,
 } from "@/core";
 import { createRng, shuffle } from "@/core/rng";
+import { appLocale } from "@/i18n/locale";
 import { messagesFor } from "@/i18n/messages";
 import { hostLine, spokenHostText } from "@/lib/host-line";
 import { type AgentBrain, type AgentDecision, getBrain, ScriptedBrain } from "../agents/brain";
-import { PERSONAS, personaById } from "../agents/personas";
+import { PERSONAS, personaById, personaVoiceId } from "../agents/personas";
 import type { AgentContext, AgentTask, TablePlayer } from "../agents/prompt";
 import {
   appendGameEvents,
@@ -35,14 +37,14 @@ import {
   type SeatRecord,
   userName,
 } from "../db/games";
-import { elevenLabsKey, hostVoiceId } from "../voice/elevenlabs";
+import { type VoiceProvider, voicePlaybackRate, voiceProvider } from "../voice";
 
 // ---------------------------------------------------------------------------
 // Public API
 
 /** `role`: the role the player wants; a random one when omitted. */
 export async function createGame(userId: string, role?: RoleId): Promise<string> {
-  const config = DEFAULT_GAME_CONFIG;
+  const config: GameConfig = { ...DEFAULT_GAME_CONFIG, locale: appLocale() };
   const seed = Math.floor(Math.random() * 2 ** 31);
   const roles = dealRoles(config, seed);
   const events = startGame({ config, seed, roles });
@@ -83,8 +85,10 @@ export interface GameSnapshot {
   /** Events visible to you with seq greater than `after`. */
   events: StoredEvent[];
   lastSeq: number;
-  /** Speech audio is available (ElevenLabs configured). */
+  /** Speech audio is available (a voice provider is configured). */
   voice: boolean;
+  /** Playback speed for voice clips. */
+  voiceRate: number;
 }
 
 export async function getSnapshot(gameId: string, userId: string, after = 0): Promise<GameSnapshot | null> {
@@ -98,6 +102,7 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
   if (hasAgentWork(loaded, state)) kickAgents(gameId);
 
   const names = await tableNames(loaded);
+  const voice = voiceProvider();
   return {
     gameId,
     you,
@@ -107,11 +112,12 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
         seat: s.seat,
         name: names.find((n) => n.seat === s.seat)?.name ?? `#${s.seat}`,
         faceId: persona?.faceId ?? null,
-        voiceId: persona?.voiceId ?? null,
+        voiceId: persona && voice ? personaVoiceId(persona, voice.id) : null,
       };
     }),
     view: seatView(state, you),
-    voice: elevenLabsKey() !== null,
+    voice: voice !== null,
+    voiceRate: voicePlaybackRate(),
     events,
     lastSeq: loaded.events.at(-1)?.seq ?? 0,
   };
@@ -253,6 +259,7 @@ async function decideSafely(
     persona,
     config: state.config,
     players,
+    voiceCues: voiceProvider()?.inlineCues ?? false,
   };
   const viewer = viewerFor(state, seat);
   const seen = visibleEvents(loaded.events, viewer);
@@ -275,10 +282,10 @@ async function decideSafely(
     try {
       return await brain().decide(input);
     } catch (error) {
-      console.error(`[agents] seat ${seat} (${persona.name}) attempt ${i + 1} failed:`, error);
+      console.error(`[agents] seat ${seat} (${persona.id}) attempt ${i + 1} failed:`, error);
     }
   }
-  console.error(`[agents] seat ${seat} (${persona.name}) falls back to the scripted brain`);
+  console.error(`[agents] seat ${seat} (${persona.id}) falls back to the scripted brain`);
   return scripted.decide(input);
 }
 
@@ -329,13 +336,14 @@ function lastSeq(loaded: LoadedGame): number {
 const nameCache = new Map<string, string>();
 
 async function tableNames(loaded: LoadedGame): Promise<TablePlayer[]> {
+  const { locale } = loaded.game.config;
   return Promise.all(
     loaded.seats.map(async (s) => {
       if (s.controller === "agent")
-        return { seat: s.seat, name: personaById(s.personaId)?.name ?? `#${s.seat}` };
+        return { seat: s.seat, name: personaById(s.personaId)?.names[locale] ?? `#${s.seat}` };
       let name = nameCache.get(s.userId);
       if (!name) {
-        name = (await userName(s.userId)) ?? "Гравець";
+        name = (await userName(s.userId)) ?? `#${s.seat}`;
         nameCache.set(s.userId, name);
       }
       return { seat: s.seat, name };
@@ -356,7 +364,12 @@ export interface TextToVoice {
  * What to voice for an event the user may see: an AI player's speech in their voice, or the
  * host's line in the host voice. Null for anything else.
  */
-export async function voiceForUser(gameId: string, userId: string, seq: number): Promise<TextToVoice | null> {
+export async function voiceForUser(
+  gameId: string,
+  userId: string,
+  seq: number,
+  provider: VoiceProvider,
+): Promise<TextToVoice | null> {
   const loaded = await loadGame(gameId, userId);
   if (!loaded) return null;
   const event = loaded.events.find((e) => e.seq === seq);
@@ -369,7 +382,9 @@ export async function voiceForUser(gameId: string, userId: string, seq: number):
     if (!event.payload.text) return null;
     const record = loaded.seats.find((s) => s.seat === event.payload.seat);
     const persona = record?.controller === "agent" ? personaById(record.personaId) : undefined;
-    return persona ? { text: event.payload.text, voiceId: persona.voiceId, locale } : null;
+    return persona
+      ? { text: event.payload.text, voiceId: personaVoiceId(persona, provider.id), locale }
+      : null;
   }
 
   const line = hostLine(event);
@@ -379,5 +394,5 @@ export async function voiceForUser(gameId: string, userId: string, seq: number):
     key: string,
     params?: Record<string, string | number>,
   ) => string;
-  return { text: spokenHostText(t(line.key, line.params)), voiceId: hostVoiceId(), locale };
+  return { text: spokenHostText(t(line.key, line.params), locale), voiceId: provider.hostVoiceId(), locale };
 }

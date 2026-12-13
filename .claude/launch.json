@@ -6,7 +6,7 @@
       "runtimeExecutable": "sh",
       "runtimeArgs": [
         "-c",
-        "AGENT_PROVIDER=scripted ELEVENLABS_API_KEY= BETTER_AUTH_URL=http://localhost:3005 NEXT_DIST_DIR=.next-scripted npx next dev -p 3005"
+        "AGENT_PROVIDER=scripted VOICE_PROVIDER=off BETTER_AUTH_URL=http://localhost:3005 NEXT_DIST_DIR=.next-scripted npx next dev -p 3005"
       ],
       "port": 3005
     },

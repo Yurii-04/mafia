@@ -1,9 +1,9 @@
 import { getRequestConfig } from "next-intl/server";
+import { appLocale } from "./locale";
+import { messagesFor } from "./messages";
 
-/** One locale for now; ru/en later (then the locale comes from the user's settings). */
-export const LOCALE = "uk";
-
-export default getRequestConfig(async () => ({
-  locale: LOCALE,
-  messages: (await import(`./messages/${LOCALE}.json`)).default,
-}));
+/** One locale per deployment (`APP_LOCALE`); later it comes from the user's settings. */
+export default getRequestConfig(async () => {
+  const locale = appLocale();
+  return { locale, messages: messagesFor(locale) };
+});

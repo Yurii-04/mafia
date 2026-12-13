@@ -2,6 +2,11 @@ import { create } from "zustand";
 import type { Seat, SeatView, StoredEvent } from "@/core";
 import { applyToTable, EMPTY_TABLE, type TableState } from "./table";
 
+export type VoiceIssue = "quota" | "offline" | "failed";
+
+/** Out of credits or the voice server is down: no point asking for more clips this session. */
+export const voiceGone = (issue: VoiceIssue | null) => issue === "quota" || issue === "offline";
+
 export interface PlayerInfo {
   seat: Seat;
   name: string;
@@ -17,6 +22,7 @@ export interface Snapshot {
   events: StoredEvent[];
   lastSeq: number;
   voice: boolean;
+  voiceRate: number;
 }
 
 interface GameStore {
@@ -26,6 +32,7 @@ interface GameStore {
   /** Latest server view: requests, who we are waiting for. Ahead of what has been presented. */
   view: SeatView | null;
   voice: boolean;
+  voiceRate: number;
   /** Received from the server, not yet presented. */
   queue: StoredEvent[];
   /** Highest seq received. */
@@ -37,8 +44,11 @@ interface GameStore {
   captions: boolean;
   muted: boolean;
   error: string | null;
-  /** Voice trouble seen this session: out of ElevenLabs credits, or synthesis failing. */
-  voiceIssue: "quota" | "failed" | null;
+  /**
+   * Voice trouble seen this session: out of credits or the voice server unreachable (both turn the
+   * voice off for good), or synthesis failing.
+   */
+  voiceIssue: VoiceIssue | null;
   /** Target picking on the table: which tiles can be chosen and the current choice. */
   pick: { allowed: Seat[]; selected: Seat | null } | null;
 
@@ -52,7 +62,7 @@ interface GameStore {
   toggleCaptions(): void;
   toggleMuted(): void;
   setError(error: string | null): void;
-  setVoiceIssue(issue: "quota" | "failed"): void;
+  setVoiceIssue(issue: VoiceIssue): void;
   setPick(allowed: Seat[] | null, selected?: Seat | null): void;
   choose(seat: Seat | null): void;
 }
@@ -63,6 +73,7 @@ export const useGame = create<GameStore>((set, get) => ({
   players: [],
   view: null,
   voice: false,
+  voiceRate: 1,
   queue: [],
   received: 0,
   table: EMPTY_TABLE,
@@ -96,6 +107,7 @@ export const useGame = create<GameStore>((set, get) => ({
       players: s.players,
       view: s.view,
       voice: s.voice,
+      voiceRate: s.voiceRate,
       queue: fresh.length ? [...queue, ...fresh] : queue,
       received: Math.max(received, s.lastSeq),
       error: null,
@@ -122,7 +134,7 @@ export const useGame = create<GameStore>((set, get) => ({
   toggleCaptions: () => set((s) => ({ captions: !s.captions })),
   toggleMuted: () => set((s) => ({ muted: !s.muted })),
   setError: (error) => set({ error }),
-  setVoiceIssue: (issue) => set((s) => (s.voiceIssue === "quota" ? {} : { voiceIssue: issue })),
+  setVoiceIssue: (issue) => set((s) => (voiceGone(s.voiceIssue) ? {} : { voiceIssue: issue })),
   setPick: (allowed, selected = null) => set({ pick: allowed ? { allowed, selected } : null }),
   choose: (seat) =>
     set((s) =>

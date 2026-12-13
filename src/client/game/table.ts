@@ -1,5 +1,6 @@
 import type { GroupId, RoleId, Seat, SpeechKind, Stage, StoredEvent, Team } from "@/core";
 import { type HostLine, hostLine } from "@/lib/host-line";
+import { withoutVoiceCues } from "@/lib/voice-cues";
 
 export { type HostLine, hostLine };
 
@@ -104,7 +105,8 @@ export function applyToTable(table: TableState, event: StoredEvent): TableState 
       break;
     }
     case "speechGiven": {
-      const { seat, text, speech } = event.payload;
+      const { seat, speech } = event.payload;
+      const text = withoutVoiceCues(event.payload.text);
       const replyTo = event.payload.replyTo ?? null;
       // A pass in the open discussion: no spotlight, no chronicle line.
       if (!text) break;

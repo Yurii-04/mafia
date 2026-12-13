@@ -2,7 +2,7 @@
 
 import { Mic01Icon, MicOff01Icon, SentIcon } from "@hugeicons/core-free-icons";
 import { motion } from "motion/react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { selectMyRequest, useGame } from "@/client/game/store";
 import { Button } from "@/components/ui/button";
@@ -395,9 +395,12 @@ interface Recognition {
   stop(): void;
 }
 
-/** Browser speech recognition (Ukrainian). Hidden where the browser has none. */
+const SPEECH_LANGUAGES: Record<string, string> = { uk: "uk-UA", ru: "ru-RU", en: "en-US" };
+
+/** Browser speech recognition in the game's language. Hidden where the browser has none. */
 function Dictation({ onText }: { onText(text: string): void }) {
   const t = useTranslations("actions");
+  const speechLanguage = SPEECH_LANGUAGES[useLocale()] ?? "uk-UA";
   const [on, setOn] = useState(false);
   const [supported, setSupported] = useState(false);
   const rec = useRef<Recognition | null>(null);
@@ -410,7 +413,7 @@ function Dictation({ onText }: { onText(text: string): void }) {
     if (!Ctor) return;
     setSupported(true);
     const r = new Ctor();
-    r.lang = "uk-UA";
+    r.lang = speechLanguage;
     r.continuous = true;
     r.interimResults = false;
     r.onresult = (e) => {
@@ -422,7 +425,7 @@ function Dictation({ onText }: { onText(text: string): void }) {
     r.onend = () => setOn(false);
     rec.current = r;
     return () => r.stop();
-  }, []);
+  }, [speechLanguage]);
 
   if (!supported) return null;
   return (

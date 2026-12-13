@@ -1,8 +1,13 @@
+import { type AppLocale, isAppLocale } from "../locale";
+import ru from "./ru.json";
 import uk from "./uk.json";
 
-const MESSAGES = { uk } as const;
+export type Messages = typeof uk;
 
-/** Message bundles by locale (only Ukrainian for now; ru/en later). */
-export function messagesFor(locale: string): typeof uk {
-  return MESSAGES[locale as keyof typeof MESSAGES] ?? uk;
+/** Every bundle must have the Ukrainian bundle's shape. */
+const MESSAGES: Record<AppLocale, Messages> = { uk, ru };
+
+/** Message bundles by locale; unknown locales fall back to Ukrainian. */
+export function messagesFor(locale: string): Messages {
+  return isAppLocale(locale) ? MESSAGES[locale] : uk;
 }

@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import * as z from "zod/v4";
-import { type GameEvent, type GameState, isAlive, type PlayerAction, type Seat } from "@/core";
+import { type GameEvent, type GameState, isAlive, type Locale, type PlayerAction, type Seat } from "@/core";
 import { type AgentContext, type AgentTask, systemPrompt, taskPrompt, transcript } from "./prompt";
 
 export interface DecideInput {
@@ -180,15 +180,67 @@ export class ClaudeBrain implements AgentBrain {
 // ---------------------------------------------------------------------------
 // Scripted: no API calls. For development, tests and as a last-resort fallback.
 
-const LINES = [
-  "Поки що придивляюся до всіх. Прошу кожного чітко сказати, кого підозрюєте.",
-  "Мені не сподобалось, як дехто ухиляється від прямих відповідей. Послухаю ще.",
-  "Я мирний, ховати мені нічого. Давайте голосувати уважно.",
-  "Цікаво, хто сьогодні вперше виставить. Подивимось на реакції.",
-];
+interface ScriptedLines {
+  idle: readonly string[];
+  opening: string;
+  disagree(seat: Seat): string;
+  askSpecifics: string;
+  lastWord: string;
+  nominate(seat: Seat): string;
+  propose(seat: Seat): string;
+  careful: string;
+}
 
-const OPENING =
-  "Добрий день, стіл. Я починаю, тож фактів поки немає. Пропоную кожному назвати двох, кому не довіряє.";
+const SCRIPTED_LINES: Record<Locale, ScriptedLines> = {
+  uk: {
+    idle: [
+      "Поки що придивляюся до всіх. Прошу кожного чітко сказати, кого підозрюєте.",
+      "Мені не сподобалось, як дехто ухиляється від прямих відповідей. Послухаю ще.",
+      "Я мирний, ховати мені нічого. Давайте голосувати уважно.",
+      "Цікаво, хто сьогодні вперше виставить. Подивимось на реакції.",
+    ],
+    opening:
+      "Добрий день, стіл. Я починаю, тож фактів поки немає. Пропоную кожному назвати двох, кому не довіряє.",
+    disagree: (seat) => `Номер ${seat}, я з тобою не згоден.`,
+    askSpecifics: "Хочу почути конкретику.",
+    lastWord: "Дякую за гру. Шукайте уважніше.",
+    nominate: (seat) => `Виставляю гравця номер ${seat}.`,
+    propose: (seat) => `Пропоную номер ${seat}.`,
+    careful: "Діємо обережно.",
+  },
+  ru: {
+    idle: [
+      "Пока присматриваюсь ко всем. Прошу каждого чётко сказать, кого подозреваете.",
+      "Мне не понравилось, как некоторые уходят от прямых ответов. Послушаю ещё.",
+      "Я мирный, скрывать мне нечего. Давайте голосовать внимательно.",
+      "Интересно, кто сегодня первым выставит. Посмотрим на реакции.",
+    ],
+    opening:
+      "Добрый день, стол. Я начинаю, так что фактов пока нет. Предлагаю каждому назвать двоих, кому не доверяет.",
+    disagree: (seat) => `Номер ${seat}, я с тобой не согласен.`,
+    askSpecifics: "Хочу услышать конкретику.",
+    lastWord: "Спасибо за игру. Ищите внимательнее.",
+    nominate: (seat) => `Выставляю игрока номер ${seat}.`,
+    propose: (seat) => `Предлагаю номер ${seat}.`,
+    careful: "Действуем осторожно.",
+  },
+  en: {
+    idle: [
+      "I'm still watching everyone. Please say clearly who you suspect.",
+      "I don't like how some of you dodge direct questions. I'll listen more.",
+      "I'm a civilian, I have nothing to hide. Let's vote carefully.",
+      "I wonder who nominates first today. Let's watch the reactions.",
+    ],
+    opening:
+      "Good afternoon, table. I'm first, so there are no facts yet. Everyone, name two people you don't trust.",
+    disagree: (seat) => `Number ${seat}, I disagree with you.`,
+    askSpecifics: "I want to hear specifics.",
+    lastWord: "Thanks for the game. Look more carefully.",
+    nominate: (seat) => `I nominate player number ${seat}.`,
+    propose: (seat) => `I propose number ${seat}.`,
+    careful: "Let's be careful.",
+  },
+};
 
 /** The game's first main speech: day 1, nobody has spoken yet. */
 function isFirstSpeech(state: GameState, seat: Seat): boolean {
@@ -203,6 +255,7 @@ export class ScriptedBrain implements AgentBrain {
   readonly name = "scripted";
 
   async decide({ ctx, task, state }: DecideInput): Promise<AgentDecision> {
+    const lines = SCRIPTED_LINES[ctx.config.locale];
     const living = state.seats.filter((s) => s.alive && s.seat !== ctx.seat).map((s) => s.seat);
     const pick = <T>(items: readonly T[], salt: number): T | null =>
       items.length ? (items[hash(ctx.seat, state.version, salt) % items.length] as T) : null;
@@ -217,7 +270,7 @@ export class ScriptedBrain implements AgentBrain {
           if (r.speech === "debate") {
             const to = state.lastTalk?.seat ?? null;
             out = {
-              speech: to ? `Номер ${to}, я з тобою не згоден.` : "Хочу почути конкретику.",
+              speech: to ? lines.disagree(to) : lines.askSpecifics,
               replyTo: to,
             };
             break;
@@ -225,12 +278,8 @@ export class ScriptedBrain implements AgentBrain {
           const opening =
             r.speech === "main" && state.nominees.length === 0 && isFirstSpeech(state, ctx.seat);
           const base =
-            r.speech === "lastWord"
-              ? "Дякую за гру. Шукайте уважніше."
-              : opening
-                ? OPENING
-                : (pick(LINES, 2) ?? "");
-          out = { speech: nominate ? `${base} Виставляю гравця номер ${nominate}.` : base, nominate };
+            r.speech === "lastWord" ? lines.lastWord : opening ? lines.opening : (pick(lines.idle, 2) ?? "");
+          out = { speech: nominate ? `${base} ${lines.nominate(nominate)}` : base, nominate };
           break;
         }
         case "vote":
@@ -247,7 +296,7 @@ export class ScriptedBrain implements AgentBrain {
           const leader = chat?.order[0];
           const proposal = leader !== undefined ? (chat?.latest[leader]?.target ?? null) : null;
           const target = chat?.round === 0 ? null : (proposal ?? pick(living, 4));
-          out = { message: target ? `Пропоную номер ${target}.` : "Діємо обережно.", target, ready: true };
+          out = { message: target ? lines.propose(target) : lines.careful, target, ready: true };
           break;
         }
         case "donCheck":

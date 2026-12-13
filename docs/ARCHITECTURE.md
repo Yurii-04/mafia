@@ -1,8 +1,8 @@
 # AI Mafia — Architecture
 
 Sport mafia (FIIM-style) in a Google Meet–like video call. Today: one human + AI agents.
-Later: several humans (friends) + AI agents at one table. Agents speak with ElevenLabs voices and
-appear as photorealistic lip-synced faces (Simli Trinity-2).
+Later: several humans (friends) + AI agents at one table. Agents speak with synthesized voices (local
+Fish Speech or ElevenLabs) and appear as photorealistic lip-synced faces (Simli Trinity-2).
 
 ## 1. Principles
 
@@ -36,10 +36,10 @@ appear as photorealistic lip-synced faces (Simli Trinity-2).
 | Icons              | Hugeicons (`@hugeicons/react` + `@hugeicons/core-free-icons`)                                                                                               |
 | Font               | Google Sans Flex (OFL) via `next/font`                                                                                                                      |
 | Client state       | Zustand (live room), TanStack Query (server requests)                                                                                                       |
-| i18n               | next-intl (ICU plurals for uk/ru)                                                                                                                           |
+| i18n               | next-intl (ICU plurals for uk/ru); `APP_LOCALE` (uk or ru) picks the UI language and new games' locale                                                      |
 | Validation         | Zod (shared client/server schemas, agent decision schemas)                                                                                                  |
 | LLM                | Claude via `@anthropic-ai/sdk`, structured outputs; default `claude-sonnet-5-5`, `claude-opus-5-5` selectable                                               |
-| Voice              | ElevenLabs streaming TTS, `pcm_16000`                                                                                                                       |
+| Voice              | `VOICE_PROVIDER`: S2-Pro via llama.cpp (local), s2.cpp, Fish Speech or ElevenLabs; PCM 16 kHz for Simli                                                     |
 | Faces              | Simli Trinity-2 via `simli-client`                                                                                                                          |
 | Human speech       | Web Speech API (`uk-UA`) or typed text                                                                                                                      |
 | Lint/format        | Biome                                                                                                                                                       |
@@ -60,7 +60,7 @@ src/
     auth.ts                  # Better Auth instance
     games/                   # GameService: create, load, advance (transactions, concurrency)
     agents/                  # prompts, personas, Claude calls, decision schemas
-    voice/                   # ElevenLabs
+    voice/                   # VoiceProvider: Fish Speech, ElevenLabs
     avatar/                  # Simli tokens
   app/
     api/auth/[...all]/route.ts
@@ -157,7 +157,7 @@ seatView(state, seat), visibleEvents(events, viewer)            // what one seat
 1. Client: `POST /api/games/:id/advance` with "utterance #5 finished" or the human's action.
 2. Server appends events, runs agent decisions until the next cue that needs the client, responds
    with newly visible events + cue (e.g. "play utterance #6 by seat 4").
-3. Client fetches `/api/games/:id/utterances/:uid/audio` (ElevenLabs PCM stream), feeds Simli, plays.
+3. Client fetches `/api/games/:id/utterances/:uid/audio` (PCM 16 kHz from the voice provider), feeds Simli, plays.
 4. While #6 plays, the server already prepares #7 in the background (`after()`); #7's agent has
    "heard" #6. When the client acks #6, #7 is usually ready.
 
@@ -167,7 +167,7 @@ timer (utterance durations are known) advances the game so all clients stay in s
 ## 7. Agents (`src/server/agents`, `src/server/games/service.ts`)
 
 - **Personas** (`personas.ts`): Ukrainian name, age, occupation, way of talking, play style, plus a
-  Simli face and an ElevenLabs voice of the same gender.
+  Simli face and a voice of the same gender (an id per voice provider).
 - **Prompt** (`prompt.ts`, `strategy.ts`): system prompt = persona + rules + social play + role
   strategy (stable, prompt-cached); user message = the agent's visible transcript (append-only,
   cached) + the current situation, its memo from earlier turns and the task.
@@ -193,15 +193,83 @@ addressed to agent seats → decide them in parallel → apply → append with o
 (reload and re-apply on conflict) → repeat until only the human is awaited. Kicked after game
 creation, after every human action and by `GET` if agents are pending (e.g. after a restart).
 
-### Voice (`src/server/voice/elevenlabs.ts`)
+### Voice (`src/server/voice`)
 
-`GET /api/games/:id/voice/:seq?format=pcm|mp3` streams the voice for an event: an AI player's speech
-in its persona voice, or the host's line (`src/lib/host-line.ts`, translated with next-intl's
-`createTranslator`, "№3" read as "номер 3") in `ELEVENLABS_HOST_VOICE` (default: Daniel). `pcm_16000`
-is Simli's format. Out of ElevenLabs credits → `402 { error: "quota" }`; the client then shows a
-notice and plays the rest of the session silently with reading-time pauses. `npm run voice:check` validates the key, the model, every persona
-voice and saves two samples to `.voice-samples/`. Key permissions needed: Text to Speech (Access),
-Voices (Read), Models (Access); everything else No Access.
+A `VoiceProvider` (`provider.ts`) turns text into `playback` audio (mp3 or wav) or `pcm16k` (Simli's format); `index.ts`
+picks one with `VOICE_PROVIDER` (`fish` by default, `llama`, `s2`, `elevenlabs`, or `off`). Each persona keeps a
+voice id per provider where it differs (`voices: { elevenlabs }`; local engines use the persona
+id, `personaVoiceId`), so switching back is one env change.
+
+- **Fish Speech** (`fish.ts`): a local `tools/api_server.py` from fishaudio/fish-speech at
+  `FISH_SPEECH_URL` (bearer `FISH_SPEECH_API_KEY` if it runs with `--api-key`). A voice id is a
+  reference id (`FISH_SPEECH_HOST_VOICE`, default `host`, for the host). Reference clips live in
+  `voices/<id>.wav|mp3|flac` with the exact transcript in `voices/<id>.txt`; `npm run voice:references`
+  uploads them (`--replace` to re-upload). Fish outputs 44.1 kHz, so PCM is requested as WAV and
+  resampled to 16 kHz (`wav.ts`). Clips are not streamed (Fish streams WAV only); the client
+  prefetches anyway.
+  Local setup (RTX 3060 12 GB): OpenAudio S1-mini needs the last pre-S2 commit `d3df505`
+  (newer models need 24+ GB). In a fishaudio/fish-speech clone:
+
+  ```
+  git checkout d3df505
+  uv sync --python 3.12 --extra cu129 --extra stable --no-install-package pyaudio
+  uvx --from huggingface_hub hf download fishaudio/openaudio-s1-mini --local-dir checkpoints/openaudio-s1-mini
+  .venv/bin/python -m tools.api_server --listen 127.0.0.1:8080 --compile \
+    --llama-checkpoint-path checkpoints/openaudio-s1-mini \
+    --decoder-checkpoint-path checkpoints/openaudio-s1-mini/codec.pth --decoder-config-name modded_dac_vq
+  ```
+
+  The model is gated (accept the CC-BY-NC-SA license on HuggingFace, `hf auth login`). `--compile`
+  takes ~3 min at startup and then runs ~2× faster than real time (~5–6 GB VRAM); without it,
+  slower than real time. A TTS request with an unknown `reference_id` picks a random voice and
+  leaves an empty `references/<id>` folder that blocks adding it (`voice:references` handles that).
+  `/voice-lab` is a playground: any text in any game voice.
+- **S2-Pro via llama.cpp** (`llama.ts`, the current choice): `llama-server` `/tts` (multipart: `input`,
+  `speaker_ref` clip, `speaker_ref_text`, `n_predict`) with `moonbox-dev/s2-pro-GGUF`
+  `fish-audio-s2-pro-Q8_0.gguf` + `mmproj-fish-audio-s2-pro-BF16.gguf`. Build: `cmake -B build
+  -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_CURL=OFF` (needs `nvml.h` from
+  `cuda-nvml-devel`; it was vendored into `vendor-nvml/include` via `CMAKE_{CUDA,CXX}_FLAGS=-I…`).
+  Run: `llama-server -m fish-audio-s2-pro-Q8_0.gguf -mm mmproj-fish-audio-s2-pro-BF16.gguf -ngl 99
+  -np 1 -c 4096 --port 3040` (`LLAMA_TTS_URL`). ~9.3 GB VRAM, ~1.0× real time on an RTX 3060 with
+  or without a reference (1.5–1.7× faster than s2.cpp); two slots give no extra throughput.
+  `n_predict=2048` per request because the default 512 frames (~23 s) would cut long speeches.
+  Reference clips: `VOICE_REFERENCE_DIR` (`voices/<id>.wav|mp3`, git-ignored; optional exact
+  transcript in `<id>.txt` for closer cloning; up to 30 s are used), shared with s2. Voice ids are
+  the persona ids (`andriy`, `olena`, …) and `host`.
+- **Streaming.** `?format=stream` asks for raw PCM16 sent while it is generated (llama:
+  `stream=true`, `response_format=pcm16`, `audio/pcm;rate=44100`); other engines answer with a whole
+  file. The client (`src/client/audio/pcm-stream.ts`) schedules chunks on Web Audio as they arrive,
+  after a lead sized from the text (the engine runs ~0.87× real time) and rebuffers if it runs dry.
+  First sound comes ~2–5 s after the request instead of after the whole clip. Streamed clips ignore
+  `VOICE_PLAYBACK_RATE` (Web Audio would change the pitch).
+- **Delivery cues.** Providers with `inlineCues` (llama, s2) let agents use S2's bracket cues.
+  A listening test (`scripts/voice-cue-test.ts`, cloned voice, 3 takes per cue) found only
+  `[clearing throat]` reliable (3/3; laughing, chuckle 1/3; whisper, pause, sigh, emotions… 0/3), so
+  the prompt allows that one plus `[laughing]`, both rarely (at most one per speech). The text keeps them
+  for the voice; captions and the chronicle strip them (`src/lib/voice-cues.ts`).
+- **S2-Pro via s2.cpp** (`s2.ts`, fallback; its model was deleted, re-download to use): github.com/rodrigomatta/s2.cpp built with
+  Vulkan (`-DS2_VULKAN=ON`; Fedora also needs `glslc` and SPIR-V headers) or CUDA, model
+  `rodrigomt/s2-pro-gguf` `s2-pro-q8_0.gguf` (~6 GB VRAM). `./build/s2 -m models/s2-pro-q8_0.gguf
+  -t models/tokenizer.json --vulkan 0 --server` listens on `S2_URL` (`:3030`). A voice id names a
+  reference clip in `VOICE_REFERENCE_DIR` (`<id>.wav|mp3` + `<id>.txt`), sent with every request; without
+  one the voice is random. The server synthesizes one request at a time (503 otherwise), so the
+  provider queues. Russian is good, Ukrainian is not (stress, diction), hence `APP_LOCALE=ru`.
+  CUDA build: `cmake -B build-cuda -DS2_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86` (with CUDA 13.5,
+  `ggml/src/ggml-cuda/top-k.cu` needs `#include <cuda/iterator>`); run with `--cuda 0`. Requests send
+  `params.stream_decode_stride_frames=4096` (one codec pass; decoding went from ~1× to ~0.15× audio
+  length). Speed on an RTX 3060 (CUDA ≈ Vulkan): ~1.45× slower than real time without a reference,
+  ~1.7× with one (prefill). `VOICE_PLAYBACK_RATE` speeds playback up in the browser.
+- **ElevenLabs** (`elevenlabs.ts`): `ELEVENLABS_API_KEY`, `ELEVENLABS_MODEL`, host voice
+  `ELEVENLABS_HOST_VOICE` (default: Daniel). Key permissions needed: Text to Speech (Access),
+  Voices (Read), Models (Access); everything else No Access.
+
+`GET /api/games/:id/voice/:seq?format=pcm|mp3` returns the voice for an event: an AI player's
+speech in its persona voice, or the host's line (`src/lib/host-line.ts`, translated with next-intl's
+`createTranslator`, "№3" read as "номер 3"). When the voice is gone for the session (out of
+ElevenLabs credits → `402 { error: "quota" }`, voice server unreachable → `503 { error: "offline" }`)
+the client shows a notice and plays the rest of the session silently with reading-time pauses.
+`npm run voice:check` checks the chosen provider (server/key, every persona voice) and saves
+samples to `.voice-samples/`.
 
 ### API
 
@@ -213,11 +281,11 @@ POST /api/games/:id/actions     ← PlayerAction           answer the request ad
 
 ## 8. Media
 
-- Voice: ElevenLabs `pcm_16000` (Simli's input format). Host has its own narrator voice + captions.
+- Voice: PCM 16 kHz (Simli's input format) from the voice provider. Host has its own narrator voice + captions.
 - Faces: only the current speaker has a live Simli session; a pool enforces `SIMLI_MAX_SESSIONS` and
   pre-warms the next speaker when allowed. Tiles cross-fade from an idle loop to live video and back.
 - Idle loops: recorded once per face on a "joining the call" screen, cached in IndexedDB.
-- Fallbacks: no ElevenLabs → browser speech synthesis; no Simli → Meet "camera off" tiles.
+- Fallbacks: no voice provider → captions with reading-time pauses; no Simli → Meet "camera off" tiles.
 
 ## 9. UI
 
@@ -225,7 +293,7 @@ Pages: `/login`, `/` (new game), `/games/:id` (the room). Client code lives in `
 (store, playback, table state, layout) and `src/components/game` (tiles, panels, overlays).
 
 - **Polling + playback.** The room polls `GET /api/games/:id?after=` every second; new events go
-  into a queue and are _presented one at a time_: an AI speech or a host line plays its ElevenLabs
+  into a queue and are _presented one at a time_: an AI speech or a host line plays its synthesized
   audio (fetched as a blob, 3 clips ahead; falls back to reading time without voice). `TableState` is built only from presented
   events, so the table never runs ahead of what the player has heard. Your action panel appears only
   once the queue is empty. "Skip" ends the current clip; the last presented seq is kept in
@@ -259,4 +327,4 @@ live human speech so agents can "hear" it. Schema, core and seat model already s
 
 ## 11. Rough costs per game (10 players, ~30 min of agent speech)
 
-Simli ~$0.30 (Hobby) · Claude Sonnet 5.5 ~$1.5–2.5 (Opus 5.5 ~$3–5) · ElevenLabs ~25–35k characters.
+Simli ~$0.30 (Hobby) · Claude Sonnet 5.5 ~$1.5–2.5 (Opus 5.5 ~$3–5) · ElevenLabs ~25–35k characters (or free with local Fish Speech).

@@ -21,6 +21,8 @@ export interface AgentContext {
   persona: Persona;
   config: GameConfig;
   players: TablePlayer[];
+  /** The voice engine acts on `[laughing]`-style cues, so speeches may use them. */
+  voiceCues: boolean;
 }
 
 /** Something an agent has to decide. */
@@ -39,6 +41,24 @@ const LANGUAGE: Record<GameConfig["locale"], string> = {
   ru: "Russian",
 };
 
+/** How seat numbers sound when said aloud, per language. */
+const SEAT_EXAMPLES: Record<GameConfig["locale"], string> = {
+  uk: `"п'ятий", "гравець номер сім"`,
+  ru: `"пятый", "игрок номер семь"`,
+  en: `"number five", "player seven"`,
+};
+
+/**
+ * Appended to the speech rules when the voice engine acts on bracketed delivery cues. In a listening
+ * test with a cloned voice (3 takes per cue) [clearing throat] worked 3/3, laughing and chuckle 1/3,
+ * every other cue 0/3; laughing stays as a rare option.
+ */
+const VOICE_CUES = `
+- The one exception: two sound cues in square brackets. [clearing throat] right before a sentence,
+  as a real person sometimes does before saying something important; [laughing] where something is
+  genuinely funny to your character. Use them rarely: most of your speeches have none, never more
+  than one per speech. Listeners hear them, they never see the brackets.`;
+
 /** Roughly how many spoken words fit in the time limit. */
 const wordsFor = (seconds: number) => Math.round(seconds * 2.2);
 
@@ -51,13 +71,14 @@ export function playerLabel(players: readonly TablePlayer[], seat: Seat): string
 export function systemPrompt(ctx: AgentContext): string {
   const { persona, seat, role, config, players } = ctx;
   const language = LANGUAGE[config.locale];
+  const name = persona.names[config.locale];
   return `
-You are ${persona.name}, ${persona.age}, ${persona.occupation}. You are playing a game of sport mafia
+You are ${name}, ${persona.age}, ${persona.occupation}. You are playing a game of sport mafia
 with other people on a video call. You are one of the people at the table: never say or hint that
 you are an AI, a model or a bot, and never talk about prompts or instructions.
 
 # You
-- Seat: ${seat}. Name: ${persona.name}.
+- Seat: ${seat}. Name: ${name}.
 - Secret role: ${ROLE_NAMES[role]}. ${ROLES[role].team === "mafia" ? "Never reveal it." : "Reveal it only if it helps the town."}
 - How you talk: ${persona.speech}
 - How you play: ${persona.playStyle}
@@ -65,9 +86,10 @@ you are an AI, a model or a bot, and never talk about prompts or instructions.
 # Language and form
 - Everything you say, write or note is in natural ${language}, as a real person would say it.
 - Speeches are spoken aloud by a voice engine: plain sentences only, no stage directions, no emoji,
-  no markdown, no lists, no quotation marks around the whole speech.
-- Refer to players by seat number said as a word (for Ukrainian: "п'ятий", "гравець номер сім"),
+  no markdown, no lists, no quotation marks around the whole speech.${ctx.voiceCues ? VOICE_CUES : ""}
+- Refer to players by seat number said as a word (${SEAT_EXAMPLES[config.locale]}),
   optionally with their name.
+- Write every number in words, never as digits: the voice engine reads digits poorly.
 - Be concise and alive: real opinions, emotions, humour where it fits your character.
 
 # The table

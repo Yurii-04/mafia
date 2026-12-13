@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
+import { PcmStream, pcmRate, playPcm, startLead } from "@/client/audio/pcm-stream";
 import type { StoredEvent } from "@/core";
-import { type Snapshot, useGame } from "./store";
+import { type Snapshot, useGame, voiceGone } from "./store";
 import { hostLine } from "./table";
 
 const POLL_MS = 1000;
@@ -10,7 +11,7 @@ const HOST_LINE_MS = 2400;
 const HUMAN_SPEECH_MS = 1500;
 const PASS_MS = 700;
 const CHAT_MS = 900;
-/** How many upcoming clips to synthesize ahead (each costs ElevenLabs credits). */
+/** How many upcoming clips to synthesize ahead (each takes local GPU time). */
 const PREFETCH = 3;
 
 const seenKey = (gameId: string) => `mafia:seen:${gameId}`;
@@ -67,6 +68,7 @@ export function usePresenter(gameId: string) {
     if (!joined) return;
     let stopped = false;
     const audio = new AudioCache(gameId);
+    audio.setMuted(useGame.getState().muted);
     const unsubscribe = useGame.subscribe((s) => audio.setMuted(s.muted));
 
     async function run() {
@@ -108,7 +110,7 @@ function voiced(event: StoredEvent): boolean {
 
 const voiceOn = () => {
   const { voice, muted, voiceIssue } = useGame.getState();
-  return voice && !muted && voiceIssue !== "quota";
+  return voice && !muted && !voiceGone(voiceIssue);
 };
 
 function upcomingVoiced(queue: readonly StoredEvent[]): number[] {
@@ -131,7 +133,8 @@ async function dwell(event: StoredEvent, audio: AudioCache, stopped: () => boole
     return hostLine(event) ? HOST_LINE_MS : 0;
   };
   if (event.type !== "gameOver" && voiced(event) && voiceOn() && !stopped()) {
-    if (await audio.play(event.seq)) return;
+    const text = event.type === "speechGiven" ? event.payload.text : "";
+    if (await audio.play(event.seq, text)) return;
   }
   const ms = fallback();
   if (ms) return wait(ms);
@@ -152,18 +155,31 @@ function wait(ms: number): Promise<void> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+type Clip = { kind: "file"; url: string } | { kind: "stream"; stream: PcmStream };
+
+function voiceError(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || !("error" in value)) return null;
+  return typeof value.error === "string" ? value.error : null;
+}
+
 /**
- * Voice clips, synthesized by the server on request and fetched a little ahead. Fetched as blobs
- * (not plain <audio src>) so that errors such as "out of ElevenLabs credits" can be told apart.
+ * Voice clips, synthesized by the server on request and fetched a little ahead. Engines that stream
+ * send raw PCM that plays while it is generated; others send a whole file, fetched as a blob (not
+ * plain <audio src>) so that errors such as "out of credits" or "the voice server is down" can be
+ * told apart.
  */
 class AudioCache {
-  private readonly clips = new Map<number, Promise<string | null>>();
-  private current: HTMLAudioElement | null = null;
+  private readonly clips = new Map<number, Promise<Clip | null>>();
   private readonly controller = new AbortController();
+  private readonly context = new AudioContext();
+  private readonly output = this.context.createGain();
+  private current: HTMLAudioElement | null = null;
 
-  constructor(private readonly gameId: string) {}
+  constructor(private readonly gameId: string) {
+    this.output.connect(this.context.destination);
+  }
 
-  private clip(seq: number): Promise<string | null> {
+  private clip(seq: number): Promise<Clip | null> {
     let clip = this.clips.get(seq);
     if (!clip) {
       clip = this.load(seq);
@@ -172,24 +188,27 @@ class AudioCache {
     return clip;
   }
 
-  private async load(seq: number): Promise<string | null> {
+  private async load(seq: number): Promise<Clip | null> {
     try {
-      const res = await fetch(`/api/games/${this.gameId}/voice/${seq}?format=mp3`, {
+      const res = await fetch(`/api/games/${this.gameId}/voice/${seq}?format=stream`, {
         signal: this.controller.signal,
       });
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        if (body.error === "quota") useGame.getState().setVoiceIssue("quota");
+        const error = voiceError(await res.json().catch(() => null));
+        if (error === "quota" || error === "offline") useGame.getState().setVoiceIssue(error);
         else if (res.status !== 404) useGame.getState().setVoiceIssue("failed");
         return null;
       }
-      return URL.createObjectURL(await res.blob());
+      const rate = pcmRate(res.headers.get("content-type"));
+      if (rate) return { kind: "stream", stream: new PcmStream(res, rate) };
+      return { kind: "file", url: URL.createObjectURL(await res.blob()) };
     } catch {
       return null;
     }
   }
 
   setMuted(muted: boolean) {
+    this.output.gain.value = muted ? 0 : 1;
     if (this.current) this.current.muted = muted;
   }
 
@@ -197,12 +216,30 @@ class AudioCache {
     for (const seq of seqs) void this.clip(seq);
   }
 
-  /** Resolves true when the clip played to the end (or was skipped), false if it could not play. */
-  async play(seq: number): Promise<boolean> {
-    const url = await this.clip(seq);
+  /**
+   * Resolves true when the clip played to the end (or was skipped), false if it could not play.
+   * `text` sizes the buffer a streamed clip waits for before it starts.
+   */
+  async play(seq: number, text: string): Promise<boolean> {
+    const clip = await this.clip(seq);
     this.clips.delete(seq);
-    if (!url) return false;
+    if (!clip) return false;
+    return clip.kind === "stream" ? this.playStream(clip.stream, startLead(text)) : this.playFile(clip.url);
+  }
+
+  private async playStream(stream: PcmStream, lead: number): Promise<boolean> {
+    const playback = playPcm(this.context, this.output, stream, lead);
+    const onSkip = () => playback.stop();
+    window.addEventListener("mafia:skip", onSkip);
+    const ok = await playback.finished;
+    window.removeEventListener("mafia:skip", onSkip);
+    return ok;
+  }
+
+  private playFile(url: string): Promise<boolean> {
     const el = new Audio(url);
+    el.playbackRate = useGame.getState().voiceRate;
+    el.muted = useGame.getState().muted;
     this.current = el;
     return new Promise((resolve) => {
       const finish = (ok: boolean) => {
@@ -229,7 +266,13 @@ class AudioCache {
   dispose() {
     this.controller.abort();
     this.current?.pause();
-    for (const clip of this.clips.values()) void clip.then((url) => url && URL.revokeObjectURL(url));
+    for (const clip of this.clips.values()) {
+      void clip.then((loaded) => {
+        if (loaded?.kind === "file") URL.revokeObjectURL(loaded.url);
+        if (loaded?.kind === "stream") loaded.stream.cancel();
+      });
+    }
     this.clips.clear();
+    void this.context.close();
   }
 }

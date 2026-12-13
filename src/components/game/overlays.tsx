@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
-import { useGame } from "@/client/game/store";
+import { useGame, type VoiceIssue } from "@/client/game/store";
 import { NIGHT_STAGES } from "@/client/game/table";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -174,7 +174,13 @@ export function OutNotice() {
   );
 }
 
-/** A quiet line when the voice is off because of ElevenLabs trouble. */
+const VOICE_NOTICES: Record<VoiceIssue, "voiceQuota" | "voiceOffline" | "voiceFailed"> = {
+  quota: "voiceQuota",
+  offline: "voiceOffline",
+  failed: "voiceFailed",
+};
+
+/** A quiet line when the voice is off because of voice provider trouble. */
 export function VoiceNotice() {
   const t = useTranslations("room");
   const issue = useGame((s) => s.voiceIssue);
@@ -188,7 +194,7 @@ export function VoiceNotice() {
       onClick={() => setHidden(true)}
       className="absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full bg-meet-warning px-4 py-1.5 text-sm text-black shadow-lg"
     >
-      {issue === "quota" ? t("voiceQuota") : t("voiceFailed")} ✕
+      {t(VOICE_NOTICES[issue])} ✕
     </motion.button>
   );
 }
