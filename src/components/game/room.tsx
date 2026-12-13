@@ -8,7 +8,7 @@ import { ActionPanel } from "./action-panel";
 import { Captions } from "./captions";
 import { ControlBar } from "./control-bar";
 import { HostBanner } from "./host-banner";
-import { GameOver, JoinScreen, NightOverlay, OutNotice, RoleCard, VoiceNotice } from "./overlays";
+import { CheckToast, GameOver, JoinScreen, NightOverlay, OutNotice, RoleCard, VoiceNotice } from "./overlays";
 import { SidePanel } from "./side-panel";
 import { TableView } from "./table-view";
 
@@ -51,6 +51,7 @@ export function Room({ gameId }: { gameId: string }) {
           <NightOverlay />
           <HostBanner />
           <VoiceNotice />
+          <CheckToast />
           <OutNotice />
           {myRole && !roleSeen && <RoleCard onClose={setRoleSeen} />}
           <GameOver />

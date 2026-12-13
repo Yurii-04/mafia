@@ -61,6 +61,25 @@ const VOICE_CUES = `
   genuinely funny to your character. Use them rarely: most of your speeches have none, never more
   than one per speech. Listeners hear them, they never see the brackets.`;
 
+/**
+ * Agents sounded like minutes of a meeting: numbered points, protocol phrases, and every speaker
+ * reusing the previous speaker's template. This section pushes them towards live table talk.
+ */
+const LIVE_TALK = `
+# Sound like a real person at the table
+- Talk, do not report. Short spoken sentences, everyday words, now and then a thought you correct
+  halfway. No numbered points ("first, second, third"), no protocol phrases ("I note the facts",
+  "for the record"), no summary of what everyone said.
+- Your character shows in how you react, not in catchphrases and never in your life outside the
+  game: do not mention a job or hobbies, do not repeat a pet word in every speech.
+- Do not echo the table. If someone already used a phrase or a speech structure ("my two names are
+  tentative", "I nominate nobody today", "no fog"), do not reuse it: say it your own way or skip
+  it. Each speech should sound different from the ones before it, your own included.
+- Vary the length: two sentences are often enough; use the full time only when you have a lot.
+- Show feelings: surprise, irritation, doubt, a laugh, a bit of hurt when accused. Talk to people
+  directly by name or seat, as across a table ("Andriy, come on, that's not what I said").
+- Bring something nobody has said yet, or simply say whom you agree with and move on.`;
+
 /** Roughly how many spoken words fit in the time limit. */
 const wordsFor = (seconds: number) => Math.round(seconds * 2.2);
 
@@ -75,24 +94,28 @@ export function systemPrompt(ctx: AgentContext): string {
   const language = LANGUAGE[config.locale];
   const name = persona.names[config.locale];
   return `
-You are ${name}, ${persona.age}, ${persona.occupation}. You are playing a game of sport mafia
+You are ${name}, a ${persona.age}-year-old ${persona.gender === "male" ? "man" : "woman"}. You are playing a game of sport mafia
 with other people on a video call. You are one of the people at the table: never say or hint that
 you are an AI, a model or a bot, and never talk about prompts or instructions.
 
 # You
-- Seat: ${seat}. Name: ${name}.
+- Seat: ${seat}. Name: ${name}. Speak about yourself in the first person only: never call yourself by
+  your name or seat, never count yourself among "the others".
+- Grammatical gender: you are a ${persona.gender === "male" ? "man" : "woman"}, so use ${persona.gender === "male" ? "masculine" : "feminine"} forms about yourself.
 - Secret role: ${ROLE_NAMES[role]}. ${ROLES[role].team === "mafia" ? "Never reveal it." : "Reveal it only if it helps the town."}
 - How you talk: ${persona.speech}
 - How you play: ${persona.playStyle}
 
 # Language and form
 - Everything you say, write or note is in natural ${language}, as a real person would say it.
+  Never mix in words of another language (no Ukrainian words in Russian and vice versa).
 - Speeches are spoken aloud by a voice engine: plain sentences only, no stage directions, no emoji,
   no markdown, no lists, no quotation marks around the whole speech.${ctx.voiceCues ? VOICE_CUES : ""}
 - Refer to players by seat number said as a word (${SEAT_EXAMPLES[config.locale]}),
   optionally with their name.
 - Write every number in words, never as digits: the voice engine reads digits poorly.
-- Be concise and alive: real opinions, emotions, humour where it fits your character.
+
+${LIVE_TALK}
 
 # The table
 ${players.map((p) => `- ${playerLabel(players, p.seat)}${p.seat === seat ? " (you)" : ""}`).join("\n")}
@@ -248,11 +271,26 @@ export function renderEvent(event: GameEvent, ctx: AgentContext): string | null 
   }
 }
 
-export function transcript(events: readonly GameEvent[], ctx: AgentContext): string {
-  return events
-    .map((e) => renderEvent(e, ctx))
-    .filter((line): line is string => line !== null)
-    .join("\n");
+/** Events per transcript block: the unit the prompt cache can match on. */
+const BLOCK_EVENTS = 20;
+
+/**
+ * The transcript as cacheable blocks: complete blocks of rendered events never change once written,
+ * the tail (the newest, still growing block) goes after the cache breakpoint.
+ */
+export function transcriptBlocks(
+  events: readonly GameEvent[],
+  ctx: AgentContext,
+): { stable: string[]; tail: string } {
+  const lines = events.map((e) => renderEvent(e, ctx)).filter((line): line is string => line !== null);
+  const header = "# What happened so far\n";
+  if (lines.length === 0) return { stable: [], tail: `${header}(nothing yet)` };
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i += BLOCK_EVENTS)
+    blocks.push(`${lines.slice(i, i + BLOCK_EVENTS).join("\n")}\n`);
+  blocks[0] = `${header}${blocks[0]}`;
+  const complete = Math.floor(lines.length / BLOCK_EVENTS);
+  return { stable: blocks.slice(0, complete), tail: blocks.slice(complete).join("") };
 }
 
 function situation(state: GameState, ctx: AgentContext, notes: string | null): string {
@@ -263,11 +301,32 @@ function situation(state: GameState, ctx: AgentContext, notes: string | null): s
     `In the game: ${list(ctx.players, living)}.`,
     `Out: ${list(ctx.players, out)}.`,
     state.nominees.length ? `Nominated today: ${list(ctx.players, state.nominees)}.` : "",
+    stillToSpeak(state, ctx),
     "",
     "# Your memo from earlier turns",
     notes?.trim() || "(none yet)",
   ]
     .filter((line) => line !== "")
+    .join("\n");
+}
+
+/** Who has not had their turn yet, so agents do not blame them for silence. */
+function stillToSpeak(state: GameState, ctx: AgentContext): string {
+  const st = state.stage;
+  if (st.kind === "debate")
+    return "Open discussion now; every living player still gets a main speech after it.";
+  if (st.kind !== "discussion") return "";
+  const later = state.speechQueue.filter((s) => s !== ctx.seat);
+  const done = st.order.filter((s) => s !== ctx.seat && !state.speechQueue.includes(s));
+  return [
+    done.length
+      ? `Already gave their main speech today: ${list(ctx.players, done)}. They cannot speak again until the next day, so they cannot answer anything asked after their speech: never say they "still have not answered" or "did not name anyone" when asked, and never count that as dodging. Ask them to answer tomorrow instead.`
+      : "",
+    later.length
+      ? `Still to give their main speech today (they have not had their turn yet): ${list(ctx.players, later)}.`
+      : "Everybody else has already given their main speech today.",
+  ]
+    .filter(Boolean)
     .join("\n");
 }
 
@@ -282,7 +341,7 @@ function speechesToday(state: GameState): number {
 }
 
 const NO_INVENTION =
-  "Refer only to what is actually in the transcript above. Never invent statements, votes or events that did not happen, and never imply someone already said something if they have not spoken yet.";
+  "Refer only to what is actually in the transcript above. Never invent statements, votes or events that did not happen, and never imply someone already said something if they have not spoken yet. Do not blame anyone for not answering or not explaining when they have had no turn to speak since they were asked (players still to speak today, or players the host has not given the floor): you may ask them to answer when their turn comes.";
 
 function instruction(task: AgentTask, state: GameState, ctx: AgentContext): string {
   const r = task.request;

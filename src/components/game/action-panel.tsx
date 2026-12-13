@@ -1,9 +1,10 @@
 "use client";
 
-import { Mic01Icon, MicOff01Icon, Note01Icon, SentIcon } from "@hugeicons/core-free-icons";
+import { Loading03Icon, Mic01Icon, MicOff01Icon, Note01Icon, SentIcon } from "@hugeicons/core-free-icons";
 import { motion } from "motion/react";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
+import { MicRecorder } from "@/client/audio/recorder";
 import { useNotes } from "@/client/game/notes";
 import { selectMyRequest, useGame } from "@/client/game/store";
 import { Button } from "@/components/ui/button";
@@ -131,6 +132,7 @@ function SpeechForm({ request }: { request: Extract<ActionRequest, { kind: "spee
   const you = useGame((s) => s.you);
   const { submit, busy, error } = useSubmit();
   const [text, setText] = useState("");
+  const [micError, setMicError] = useState<string | null>(null);
   const debate = request.speech === "debate";
   const living = view?.living ?? [];
   const nominees = view?.nominees ?? [];
@@ -174,9 +176,11 @@ function SpeechForm({ request }: { request: Extract<ActionRequest, { kind: "spee
           className="w-full resize-none rounded-xl border border-white/15 bg-black/20 p-3 pr-14 outline-none focus:border-meet-accent"
         />
         <Dictation
-          onText={(chunk) =>
-            setText((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}${chunk}`.slice(0, maxChars))
-          }
+          onText={(chunk) => {
+            setMicError(null);
+            setText((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}${chunk}`.slice(0, maxChars));
+          }}
+          onError={setMicError}
         />
       </div>
       {pickable.length > 0 && (
@@ -218,7 +222,7 @@ function SpeechForm({ request }: { request: Extract<ActionRequest, { kind: "spee
           {request.canNominate && picked !== null ? t("sayAndNominate", { seat: picked }) : t("say")}
         </Button>
       </div>
-      <ErrorLine error={error} />
+      <ErrorLine error={error ?? micError} />
     </div>
   );
 }
@@ -429,8 +433,99 @@ interface Recognition {
 
 const SPEECH_LANGUAGES: Record<string, string> = { uk: "uk-UA", ru: "ru-RU", en: "en-US" };
 
+interface DictationProps {
+  onText(text: string): void;
+  onError(message: string | null): void;
+}
+
+/** Dictation into the speech box: the server's speech-to-text engine if there is one, else the browser's. */
+function Dictation(props: DictationProps) {
+  const stt = useGame((s) => s.stt);
+  return stt ? <ServerDictation {...props} /> : <BrowserDictation onText={props.onText} />;
+}
+
+function MicButton({
+  state,
+  title,
+  onClick,
+}: {
+  state: "idle" | "recording" | "busy";
+  title: string;
+  onClick(): void;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={state === "busy"}
+      onClick={onClick}
+      className={`absolute right-2 top-2 grid size-10 place-items-center rounded-full ${
+        state === "recording" ? "animate-pulse bg-meet-danger text-white" : "bg-white/10 hover:bg-white/15"
+      }`}
+    >
+      <Icon
+        icon={state === "recording" ? MicOff01Icon : state === "busy" ? Loading03Icon : Mic01Icon}
+        size={20}
+        className={state === "busy" ? "animate-spin" : undefined}
+      />
+    </button>
+  );
+}
+
+/** Records the whole speech, then the server transcribes it (Whisper): far better than the browser's. */
+function ServerDictation({ onText, onError }: DictationProps) {
+  const t = useTranslations("actions");
+  const gameId = useGame((s) => s.gameId);
+  const [state, setState] = useState<"idle" | "recording" | "busy">("idle");
+  const mic = useRef<MicRecorder | null>(null);
+
+  useEffect(() => () => mic.current?.cancel(), []);
+
+  const start = async () => {
+    onError(null);
+    try {
+      mic.current = await MicRecorder.start();
+      setState("recording");
+    } catch {
+      onError(t("micDenied"));
+    }
+  };
+
+  const finish = async () => {
+    const recorder = mic.current;
+    mic.current = null;
+    if (!recorder || !gameId) return;
+    setState("busy");
+    try {
+      const form = new FormData();
+      form.set("audio", await recorder.stop(), "speech.wav");
+      const res = await fetch(`/api/games/${gameId}/transcribe`, { method: "POST", body: form });
+      const body = (await res.json().catch(() => null)) as { text?: string; error?: string } | null;
+      if (!res.ok || typeof body?.text !== "string") {
+        onError(body?.error === "offline" ? t("sttOffline") : t("sttFailed"));
+      } else if (body.text) {
+        onText(body.text);
+      } else {
+        onError(t("sttEmpty"));
+      }
+    } catch {
+      onError(t("sttFailed"));
+    } finally {
+      setState("idle");
+    }
+  };
+
+  return (
+    <MicButton
+      state={state}
+      title={state === "recording" ? t("stopDictation") : state === "busy" ? t("transcribing") : t("dictate")}
+      onClick={() => void (state === "recording" ? finish() : start())}
+    />
+  );
+}
+
 /** Browser speech recognition in the game's language. Hidden where the browser has none. */
-function Dictation({ onText }: { onText(text: string): void }) {
+function BrowserDictation({ onText }: Pick<DictationProps, "onText">) {
   const t = useTranslations("actions");
   const speechLanguage = SPEECH_LANGUAGES[useLocale()] ?? "uk-UA";
   const [on, setOn] = useState(false);
@@ -461,17 +556,14 @@ function Dictation({ onText }: { onText(text: string): void }) {
 
   if (!supported) return null;
   return (
-    <button
-      type="button"
+    <MicButton
+      state={on ? "recording" : "idle"}
       title={on ? t("stopDictation") : t("dictate")}
       onClick={() => {
         if (on) rec.current?.stop();
         else rec.current?.start();
         setOn(!on);
       }}
-      className={`absolute right-2 top-2 grid size-10 place-items-center rounded-full ${on ? "bg-meet-danger text-white" : "bg-white/10 hover:bg-white/15"}`}
-    >
-      <Icon icon={on ? MicOff01Icon : Mic01Icon} size={20} />
-    </button>
+    />
   );
 }

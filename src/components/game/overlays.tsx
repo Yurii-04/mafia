@@ -4,7 +4,7 @@ import { Moon02Icon } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useGame, type VoiceIssue } from "@/client/game/store";
 import { NIGHT_STAGES } from "@/client/game/table";
 import { Button } from "@/components/ui/button";
@@ -216,3 +216,47 @@ function Modal({ children }: { children: React.ReactNode }) {
     </motion.div>
   );
 }
+
+const NOTICE_MS = 5000;
+
+/** A toast with your night check result, so it is not missed under the night overlay. */
+export function CheckToast() {
+  const t = useTranslations("room");
+  const notice = useGame((s) => s.table.notice);
+  const [hidden, setHidden] = useState<number | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setHidden(notice.seq), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const shown = notice !== null && hidden !== notice.seq;
+  const black = notice?.result === "black" || notice?.result === "sheriff";
+  return (
+    <AnimatePresence>
+      {shown && (
+        <motion.button
+          key={notice.seq}
+          type="button"
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -12 }}
+          onClick={() => setHidden(notice.seq)}
+          className="absolute left-1/2 top-14 z-40 -translate-x-1/2 rounded-xl bg-meet-surface px-5 py-3 text-center shadow-2xl ring-1 ring-white/10"
+        >
+          <div className="text-xs uppercase tracking-wide text-meet-text-muted">{t("checkResult")}</div>
+          <div className={`mt-1 text-xl font-medium ${black ? "text-meet-danger" : "text-meet-accent"}`}>
+            {t(NOTICE_KEYS[notice.result], { seat: notice.target })}
+          </div>
+        </motion.button>
+      )}
+    </AnimatePresence>
+  );
+}
+
+const NOTICE_KEYS = {
+  red: "noteRed",
+  black: "noteBlack",
+  sheriff: "noteSheriff",
+  notSheriff: "noteNotSheriff",
+  healed: "noteHealed",
+} as const;

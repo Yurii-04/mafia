@@ -23,6 +23,7 @@ export interface Snapshot {
   lastSeq: number;
   voice: boolean;
   voiceRate: number;
+  stt: boolean;
 }
 
 interface GameStore {
@@ -33,6 +34,8 @@ interface GameStore {
   view: SeatView | null;
   voice: boolean;
   voiceRate: number;
+  /** Dictation goes through the server's speech-to-text engine. */
+  stt: boolean;
   /** Received from the server, not yet presented. */
   queue: StoredEvent[];
   /** Highest seq received. */
@@ -74,6 +77,7 @@ export const useGame = create<GameStore>((set, get) => ({
   view: null,
   voice: false,
   voiceRate: 1,
+  stt: false,
   queue: [],
   received: 0,
   table: EMPTY_TABLE,
@@ -108,6 +112,7 @@ export const useGame = create<GameStore>((set, get) => ({
       view: s.view,
       voice: s.voice,
       voiceRate: s.voiceRate,
+      stt: s.stt,
       queue: fresh.length ? [...queue, ...fresh] : queue,
       received: Math.max(received, s.lastSeq),
       error: null,
@@ -120,7 +125,7 @@ export const useGame = create<GameStore>((set, get) => ({
       table = applyToTable(table, queue[0]);
       queue = queue.slice(1);
     }
-    set({ table: { ...table, speaker: null, caption: null }, queue });
+    set({ table: { ...table, speaker: null, caption: null, notice: null }, queue });
   },
 
   present: () => {

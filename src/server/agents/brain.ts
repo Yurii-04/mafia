@@ -11,7 +11,7 @@ import {
   type Seat,
   teamOf,
 } from "@/core";
-import { type AgentContext, type AgentTask, systemPrompt, taskPrompt, transcript } from "./prompt";
+import { type AgentContext, type AgentTask, systemPrompt, taskPrompt, transcriptBlocks } from "./prompt";
 
 export interface DecideInput {
   ctx: AgentContext;
@@ -33,56 +33,33 @@ export interface AgentBrain {
 }
 
 // ---------------------------------------------------------------------------
-// Output schemas
+// Output schema
 
-const notes = z.string().describe("Short memo to yourself for later turns");
-const seat = z.number().int();
-
-const SCHEMAS = {
-  mainSpeech: z.object({
-    notes,
-    speech: z.string().describe("What you say aloud"),
-    nominate: seat.nullable().describe("Seat to nominate, or null"),
-  }),
-  speech: z.object({ notes, speech: z.string().describe("What you say aloud") }),
-  debate: z.object({
-    notes,
-    speech: z.string().describe("Your short reply, or an empty string to pass"),
-    replyTo: seat.nullable().describe("Seat you answer, or null"),
-  }),
-  vote: z.object({ notes, vote: seat }),
-  handRaise: z.object({ raise: z.boolean().describe("true to ask for the floor now") }),
-  eliminateAll: z.object({ notes, eliminate: z.boolean() }),
-  chat: z.object({ notes, message: z.string(), target: seat.nullable(), ready: z.boolean() }),
-  check: z.object({ notes, target: seat }),
-  shot: z.object({ notes, target: seat.describe("Seat to shoot") }),
-  heal: z.object({ notes, target: seat.describe("Seat to heal (may be your own)") }),
-};
-
-type SchemaKey = keyof typeof SCHEMAS;
-
-function schemaFor(task: AgentTask): SchemaKey | null {
-  const r = task.request;
-  switch (r.kind) {
-    case "speech":
-      return r.speech === "main" ? "mainSpeech" : r.speech === "debate" ? "debate" : "speech";
-    case "vote":
-      return "vote";
-    case "handRaise":
-      return "handRaise";
-    case "eliminateAll":
-      return "eliminateAll";
-    case "chatMessage":
-      return "chat";
-    case "donCheck":
-    case "sheriffCheck":
-      return "check";
-    case "shot":
-      return "shot";
-    case "doctorHeal":
-      return "heal";
-  }
-}
+/**
+ * One schema for every task. The output format is part of the cached prefix: with a schema per task
+ * kind, every switch (a vote after a speech, a hand raise after a vote) threw away the whole cache.
+ * Fields a task does not use come back null.
+ */
+const seat = z.number().int().nullable();
+const DECISION = z.object({
+  notes: z
+    .string()
+    .nullable()
+    .describe("Short memo to yourself for later turns, or null to keep the old one"),
+  speech: z
+    .string()
+    .nullable()
+    .describe("What you say aloud (speech tasks); an empty string passes in a debate"),
+  nominate: seat.describe("Main speech: seat to nominate, or null"),
+  replyTo: seat.describe("Open discussion: seat you answer, or null"),
+  vote: seat.describe("Vote: the candidate's seat"),
+  raise: z.boolean().nullable().describe("Open discussion: true to ask for the floor now"),
+  eliminate: z.boolean().nullable().describe("Eliminate-all vote: true or false"),
+  message: z.string().nullable().describe("Night chat: your message"),
+  target: seat.describe("Night chat proposal, check, shot or heal: the seat"),
+  ready: z.boolean().nullable().describe("Night chat: true when you agree and are done talking"),
+});
+const DECISION_FORMAT = betaZodOutputFormat(DECISION);
 
 /** Turns raw model output into a valid action; invalid choices fall back to safe ones. */
 function toDecision(
@@ -155,6 +132,12 @@ function healTarget(state: GameState, self: Seat, t: unknown): Seat | null {
 // ---------------------------------------------------------------------------
 // Claude
 
+/**
+ * An agent may sit idle for more than five minutes (a long day of speeches, the player typing), so
+ * the cache lives an hour: writes cost 2x instead of 1.25x, but only new blocks are ever written.
+ */
+const CACHE = { type: "ephemeral", ttl: "1h" } as const;
+
 export class ClaudeBrain implements AgentBrain {
   readonly name = "claude";
   private readonly client = new Anthropic();
@@ -165,11 +148,10 @@ export class ClaudeBrain implements AgentBrain {
   ) {}
 
   async decide(input: DecideInput): Promise<AgentDecision> {
-    const key = schemaFor(input.task);
-    if (key === null) return toDecision(input.task, input.state, input.ctx, {});
     const { ctx, task, state } = input;
 
-    // Votes and checks are quick calls; speeches and chats get the configured effort.
+    // Votes and checks are quick calls; speeches and chats get the configured effort. (Effort does
+    // not break the cache; measured.)
     const quick = [
       "vote",
       "handRaise",
@@ -179,7 +161,14 @@ export class ClaudeBrain implements AgentBrain {
       "shot",
       "doctorHeal",
     ].includes(task.request.kind);
-    const history = transcript(input.events, ctx) || "(nothing yet)";
+    const history = transcriptBlocks(input.events, ctx);
+    // The cache matches only at block boundaries, so the transcript goes in fixed blocks of events;
+    // the newest complete block carries the breakpoint and the next call reads everything up to it.
+    const stable = history.stable.map((text, i, all) => ({
+      type: "text" as const,
+      text,
+      ...(i === all.length - 1 ? { cache_control: CACHE } : {}),
+    }));
 
     const message = await this.client.beta.messages.parse({
       model: this.model,
@@ -187,22 +176,25 @@ export class ClaudeBrain implements AgentBrain {
       // Server-side fallback: a refused request is retried on a fallback model.
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      output_config: { effort: quick ? "low" : this.effort, format: betaZodOutputFormat(SCHEMAS[key]) },
-      system: [{ type: "text", text: systemPrompt(ctx), cache_control: { type: "ephemeral" } }],
+      output_config: { effort: quick ? "low" : this.effort, format: DECISION_FORMAT },
+      system: [{ type: "text", text: systemPrompt(ctx), cache_control: CACHE }],
       messages: [
         {
           role: "user",
           content: [
-            {
-              type: "text",
-              text: `# What happened so far\n${history}`,
-              cache_control: { type: "ephemeral" },
-            },
+            ...stable,
+            ...(history.tail ? [{ type: "text" as const, text: history.tail }] : []),
             { type: "text", text: taskPrompt(task, state, ctx, input.notes) },
           ],
         },
       ],
     });
+
+    const u = message.usage;
+    // Cost check: most input should be cache reads once an agent has spoken a couple of times.
+    console.info(
+      `[agent] #${ctx.seat} ${task.request.kind}: in ${u.input_tokens}, cache read ${u.cache_read_input_tokens ?? 0}, cache write ${u.cache_creation_input_tokens ?? 0}, out ${u.output_tokens}`,
+    );
 
     if (message.stop_reason === "refusal" || !message.parsed_output) {
       throw new Error(

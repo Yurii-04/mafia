@@ -65,6 +65,10 @@ export function SidePanel({ onClose }: { onClose(): void }) {
                 <p key={entry.seq} className="text-[#5f6368] italic">
                   {host(entry.line.key, entry.line.params)}
                 </p>
+              ) : entry.kind === "note" ? (
+                <p key={entry.seq} className="-mt-2 font-medium text-[#5f6368]">
+                  ({t(entry.line.key, entry.line.params)})
+                </p>
               ) : (
                 <div key={entry.seq}>
                   <div className="font-medium">

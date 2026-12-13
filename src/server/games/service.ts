@@ -38,6 +38,7 @@ import {
   type SeatRecord,
   userName,
 } from "../db/games";
+import { sttProvider } from "../stt";
 import { type VoiceProvider, voicePlaybackRate, voiceProvider } from "../voice";
 
 // ---------------------------------------------------------------------------
@@ -90,6 +91,8 @@ export interface GameSnapshot {
   voice: boolean;
   /** Playback speed for voice clips. */
   voiceRate: number;
+  /** Dictation goes through the server's speech-to-text engine (otherwise the browser's own). */
+  stt: boolean;
 }
 
 export async function getSnapshot(gameId: string, userId: string, after = 0): Promise<GameSnapshot | null> {
@@ -119,6 +122,7 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
     view: seatView(state, you),
     voice: voice !== null,
     voiceRate: voicePlaybackRate(),
+    stt: sttProvider() !== null,
     events,
     lastSeq: loaded.events.at(-1)?.seq ?? 0,
   };
@@ -364,6 +368,25 @@ async function tableNames(loaded: LoadedGame): Promise<TablePlayer[]> {
 
 // ---------------------------------------------------------------------------
 // Speech audio
+
+/** Terms players say a lot; Whisper spells them right more often when it sees them first. */
+const STT_TERMS: Record<string, string> = {
+  uk: "Мафія, дон, шериф, лікар, мирний, виставляю, голосування, червоний, чорний, перевірка.",
+  ru: "Мафия, дон, шериф, доктор, мирный, выставляю, голосование, красный, чёрный, проверка.",
+  en: "Mafia, Don, Sheriff, Doctor, civilian, nominate, vote, red, black, check.",
+};
+
+/** The language and vocabulary hint for transcribing the player's speech in this game. */
+export async function transcriptionHint(
+  gameId: string,
+  userId: string,
+): Promise<{ language: string; prompt: string } | null> {
+  const loaded = await loadGame(gameId, userId);
+  if (!loaded) return null;
+  const locale = loaded.game.config.locale;
+  const names = (await tableNames(loaded)).map((p) => p.name);
+  return { language: locale, prompt: `${names.join(", ")}. ${STT_TERMS[locale] ?? ""}`.trim() };
+}
 
 export interface TextToVoice {
   text: string;

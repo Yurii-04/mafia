@@ -13,6 +13,8 @@ export const RULES = `
   host gives the floor to one of them for a short reply (up to 20 seconds). The player the previous
   reply addressed gets the floor first if they raised a hand. At most 2 replies per player and 8 per
   day; no nominations. Then the main speeches, in order, starting one seat further than yesterday.
+- Each player gives exactly one main speech a day. A player who has spoken cannot reply to questions
+  asked after their speech until the next day: their "silence" is not a dodge.
 - A main speech may nominate one living player who is not nominated yet. Nominations cannot be
   withdrawn.
 - If nobody is nominated there is no vote. A single nominee is eliminated without a vote (also on day 1).
@@ -55,6 +57,10 @@ const STRATEGY: Record<RoleId, string> = {
 - Watch for players who talk a lot but say nothing, change targets without reason, or jump on
   easy majorities. Note who defends whom.
 - Find the real Sheriff and protect them. If two players claim Sheriff, one is lying (often the Don).
+- An uncontested Sheriff claim is strong evidence: the mafia nearly always counter-claims a real
+  Sheriff who names one of them. If a player claims Sheriff with a black check and nobody
+  counter-claims by the end of the day, the town normally votes the checked player. If the
+  claimer is then shot at night, the claim is even more likely true: keep voting their checks.
 - Do not claim Sheriff yourself unless it clearly helps the town (it can draw the night shot).
 - In your last word, leave clear guidance: who you think is black and whom you trust.
 `.trim(),

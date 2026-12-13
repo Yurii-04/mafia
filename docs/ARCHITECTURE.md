@@ -311,7 +311,10 @@ Pages: `/login`, `/` (new game), `/games/:id` (the room). Client code lives in `
   are seated on a seat with that role.
 - Once you are out you see everyone's roles (a modal, then role badges on tiles) and keep watching.
 - Open discussion: a "raise your hand?" panel with a 10 s auto-pass; ✋ badges on tiles.
-- Dictation uses the browser's speech recognition (`uk-UA`) where available.
+- Dictation: with `WHISPER_URL` set, the browser records the whole speech (echo cancellation, noise
+  suppression, auto gain), converts it to 16 kHz mono WAV and posts it to `/api/games/[id]/transcribe`;
+  the server sends it to whisper.cpp's `whisper-server` (large-v3-turbo) with the game language and a
+  prompt of player names and game terms. Without it, the browser's own speech recognition is used.
 - Later: a cinematic "night falls" sequence while the player sleeps (eyes closing, music, animation).
 
 - Meet look: dark palette, rounded 16:9 tiles, name labels, speaking ring, control bar, side panel

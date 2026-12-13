@@ -25,6 +25,8 @@ export type CheckResult = "red" | "black" | "sheriff" | "notSheriff" | "healed";
 
 export type ChronicleEntry =
   | { seq: number; kind: "host"; line: HostLine }
+  /** A private result for you, shown in brackets: your check, heal or your team's shots. */
+  | { seq: number; kind: "note"; line: HostLine }
   | { seq: number; kind: "speech"; seat: Seat; text: string; speech: SpeechKind; replyTo: Seat | null };
 
 /** What the player has seen so far: built only from events already presented. */
@@ -40,6 +42,8 @@ export interface TableState {
   myRole: RoleId | null;
   team: Seat[];
   checks: { target: Seat; result: CheckResult }[];
+  /** Your latest check result, for a toast; cleared when history is fast-forwarded. */
+  notice: { seq: number; target: Seat; result: CheckResult } | null;
   chat: ChatLine[];
   /** Open discussion: who raised a hand for the current turn. */
   hands: Seat[];
@@ -61,6 +65,7 @@ export const EMPTY_TABLE: TableState = {
   myRole: null,
   team: [],
   checks: [],
+  notice: null,
   chat: [],
   teamTarget: null,
   hands: [],
@@ -78,6 +83,43 @@ export const NIGHT_STAGES = new Set<Stage["kind"]>([
   "sheriffCheck",
 ]);
 
+const NOTE_KEYS: Record<CheckResult, string> = {
+  red: "noteRed",
+  black: "noteBlack",
+  sheriff: "noteSheriff",
+  notSheriff: "noteNotSheriff",
+  healed: "noteHealed",
+};
+
+/** The bracketed chronicle line for a private night result (a message key in `room`). */
+function privateNote(event: StoredEvent): HostLine | null {
+  switch (event.type) {
+    case "sheriffChecked":
+    case "donChecked":
+    case "doctorHealed": {
+      const target = event.payload.target;
+      if (target === null) return { key: "noteNone" };
+      const result: CheckResult =
+        event.type === "sheriffChecked"
+          ? event.payload.isMafia
+            ? "black"
+            : "red"
+          : event.type === "donChecked"
+            ? event.payload.isSheriff
+              ? "sheriff"
+              : "notSheriff"
+            : "healed";
+      return { key: NOTE_KEYS[result], params: { seat: target } };
+    }
+    case "shotFired":
+      return event.payload.target === null
+        ? { key: "noteNoShot", params: { by: event.payload.seat } }
+        : { key: "noteShot", params: { by: event.payload.seat, seat: event.payload.target } };
+    default:
+      return null;
+  }
+}
+
 /** Applies one presented event to what the player sees. Pure. */
 export function applyToTable(table: TableState, event: StoredEvent): TableState {
   const t: TableState = { ...table };
@@ -86,6 +128,9 @@ export function applyToTable(table: TableState, event: StoredEvent): TableState 
     t.host = line;
     t.chronicle = [...t.chronicle, { seq: event.seq, kind: "host", line }];
   }
+
+  const note = privateNote(event);
+  if (note) t.chronicle = [...t.chronicle, { seq: event.seq, kind: "note", line: note }];
 
   switch (event.type) {
     case "roleRevealed":
@@ -145,10 +190,12 @@ export function applyToTable(table: TableState, event: StoredEvent): TableState 
       break;
     case "donChecked":
       if (event.payload.target !== null) {
-        t.checks = [
-          ...t.checks,
-          { target: event.payload.target, result: event.payload.isSheriff ? "sheriff" : "notSheriff" },
-        ];
+        const check = {
+          target: event.payload.target,
+          result: event.payload.isSheriff ? ("sheriff" as const) : ("notSheriff" as const),
+        };
+        t.checks = [...t.checks, check];
+        t.notice = { seq: event.seq, ...check };
       }
       break;
     case "doctorHealed":
@@ -162,10 +209,12 @@ export function applyToTable(table: TableState, event: StoredEvent): TableState 
       break;
     case "sheriffChecked":
       if (event.payload.target !== null) {
-        t.checks = [
-          ...t.checks,
-          { target: event.payload.target, result: event.payload.isMafia ? "black" : "red" },
-        ];
+        const check = {
+          target: event.payload.target,
+          result: event.payload.isMafia ? ("black" as const) : ("red" as const),
+        };
+        t.checks = [...t.checks, check];
+        t.notice = { seq: event.seq, ...check };
       }
       break;
     case "gameOver":
