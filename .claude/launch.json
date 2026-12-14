@@ -15,6 +15,15 @@
       "runtimeExecutable": "npx",
       "runtimeArgs": ["next", "dev", "-p", "3000"],
       "port": 3000
+    },
+    {
+      "name": "mafia-dev-faces",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "AGENT_PROVIDER=scripted BETTER_AUTH_URL=http://localhost:3006 NEXT_DIST_DIR=.next-faces npx next dev -p 3006"
+      ],
+      "port": 3006
     }
   ]
 }

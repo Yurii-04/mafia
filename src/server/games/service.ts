@@ -29,6 +29,7 @@ import { hostLine, spokenHostText } from "@/lib/host-line";
 import { type AgentBrain, type AgentDecision, getBrain, ScriptedBrain } from "../agents/brain";
 import { PERSONAS, personaById, personaVoiceId } from "../agents/personas";
 import type { AgentContext, AgentTask, TablePlayer } from "../agents/prompt";
+import { avatarConfigured, idleUrl, personasWithFaces, warmAvatar } from "../avatar";
 import {
   appendGameEvents,
   ConcurrencyError,
@@ -57,7 +58,10 @@ export async function createGame(userId: string, role?: RoleId): Promise<string>
   const humanSeat = seatsWithRole.length
     ? (seatsWithRole[Math.floor(random() * seatsWithRole.length)] as Seat)
     : 1 + Math.floor(random() * config.playerCount);
-  const personas = shuffle(PERSONAS, random);
+  // Personas with a face (an idle loop) sit at the table first; the rest fill the empty seats.
+  const faces = await personasWithFaces();
+  const shuffled = shuffle(PERSONAS, random);
+  const personas = [...shuffled.filter((p) => faces.has(p.id)), ...shuffled.filter((p) => !faces.has(p.id))];
   if (personas.length < config.playerCount - 1) throw new Error("Not enough personas for this table");
 
   const agentPersonas = [...personas];
@@ -74,8 +78,8 @@ export async function createGame(userId: string, role?: RoleId): Promise<string>
 export interface PlayerInfo {
   seat: Seat;
   name: string;
-  /** Present for AI players: their face and voice. */
-  faceId: string | null;
+  /** Present for AI players with a face: their idle loop (talking video comes per speech). */
+  face: string | null;
   voiceId: string | null;
 }
 
@@ -93,6 +97,8 @@ export interface GameSnapshot {
   voiceRate: number;
   /** Dictation goes through the server's speech-to-text engine (otherwise the browser's own). */
   stt: boolean;
+  /** AI speeches come as talking videos (`/api/games/:id/video/:seq`) for players with a face. */
+  avatar: boolean;
 }
 
 export async function getSnapshot(gameId: string, userId: string, after = 0): Promise<GameSnapshot | null> {
@@ -107,6 +113,10 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
 
   const names = await tableNames(loaded);
   const voice = voiceProvider();
+  const faces = await personasWithFaces();
+  const avatar = voice !== null && avatarConfigured();
+  // Someone is watching a live game: keep a face container up (at most one call a minute in all).
+  if (avatar && loaded.game.status === "active" && !state.winner) warmAvatar();
   return {
     gameId,
     you,
@@ -115,7 +125,7 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
       return {
         seat: s.seat,
         name: names.find((n) => n.seat === s.seat)?.name ?? `#${s.seat}`,
-        faceId: persona?.faceId ?? null,
+        face: persona && faces.has(persona.id) ? idleUrl(persona.id) : null,
         voiceId: persona && voice ? personaVoiceId(persona, voice.id) : null,
       };
     }),
@@ -123,6 +133,7 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
     voice: voice !== null,
     voiceRate: voicePlaybackRate(),
     stt: sttProvider() !== null,
+    avatar,
     events,
     lastSeq: loaded.events.at(-1)?.seq ?? 0,
   };
@@ -392,6 +403,8 @@ export interface TextToVoice {
   text: string;
   voiceId: string;
   locale: string;
+  /** The AI player speaking; absent for the host. */
+  personaId?: string;
 }
 
 /**
@@ -417,7 +430,12 @@ export async function voiceForUser(
     const record = loaded.seats.find((s) => s.seat === event.payload.seat);
     const persona = record?.controller === "agent" ? personaById(record.personaId) : undefined;
     return persona
-      ? { text: event.payload.text, voiceId: personaVoiceId(persona, provider.id), locale }
+      ? {
+          text: event.payload.text,
+          voiceId: personaVoiceId(persona, provider.id),
+          locale,
+          personaId: persona.id,
+        }
       : null;
   }
 

@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { PcmStream, pcmRate, playPcm, startLead } from "@/client/audio/pcm-stream";
-import type { StoredEvent } from "@/core";
+import type { Seat, StoredEvent } from "@/core";
 import { type Snapshot, useGame, voiceGone } from "./store";
 import { hostLine } from "./table";
 
@@ -68,8 +68,12 @@ export function usePresenter(gameId: string) {
     if (!joined) return;
     let stopped = false;
     const audio = new AudioCache(gameId);
+    const video = new VideoCache(gameId);
     audio.setMuted(useGame.getState().muted);
-    const unsubscribe = useGame.subscribe((s) => audio.setMuted(s.muted));
+    const unsubscribe = useGame.subscribe((s) => {
+      audio.setMuted(s.muted);
+      video.setMuted(s.muted);
+    });
 
     async function run() {
       while (!stopped) {
@@ -78,11 +82,13 @@ export function usePresenter(gameId: string) {
           await sleep(150);
           continue;
         }
-        audio.prefetch(upcomingVoiced(queue));
+        const upcoming = upcomingVoiced(queue);
+        video.prefetch(upcoming.filter(talks));
+        audio.prefetch(upcoming.filter((e) => !talks(e)).map((e) => e.seq));
         const event = useGame.getState().present();
         if (!event) continue;
         localStorage.setItem(seenKey(gameId), String(event.seq));
-        await dwell(event, audio, () => stopped);
+        await dwell(event, audio, video, () => stopped);
       }
     }
 
@@ -91,6 +97,7 @@ export function usePresenter(gameId: string) {
       stopped = true;
       unsubscribe();
       audio.dispose();
+      video.dispose();
     };
   }, [gameId, joined]);
 }
@@ -113,15 +120,24 @@ const voiceOn = () => {
   return voice && !muted && !voiceGone(voiceIssue);
 };
 
-function upcomingVoiced(queue: readonly StoredEvent[]): number[] {
+function upcomingVoiced(queue: readonly StoredEvent[]): StoredEvent[] {
   if (!voiceOn()) return [];
-  return queue
-    .filter(voiced)
-    .slice(0, PREFETCH)
-    .map((e) => e.seq);
+  return queue.filter(voiced).slice(0, PREFETCH);
 }
 
-async function dwell(event: StoredEvent, audio: AudioCache, stopped: () => boolean): Promise<void> {
+/** An AI speech by a player with a face: it comes as a talking video rather than audio alone. */
+function talks(event: StoredEvent): boolean {
+  const { players, avatar, avatarGone } = useGame.getState();
+  if (!avatar || avatarGone || event.type !== "speechGiven") return false;
+  return Boolean(players.find((p) => p.seat === event.payload.seat)?.face);
+}
+
+async function dwell(
+  event: StoredEvent,
+  audio: AudioCache,
+  video: VideoCache,
+  stopped: () => boolean,
+): Promise<void> {
   const { you } = useGame.getState();
   const fallback = () => {
     if (event.type === "speechGiven") {
@@ -135,6 +151,8 @@ async function dwell(event: StoredEvent, audio: AudioCache, stopped: () => boole
   if (event.type !== "gameOver" && voiced(event) && voiceOn() && !stopped()) {
     const text = event.type === "speechGiven" ? event.payload.text : "";
     const label = event.type === "speechGiven" ? `#${event.payload.seat}` : "host";
+    if (event.type === "speechGiven" && talks(event) && (await video.play(event.seq, event.payload.seat)))
+      return;
     if (await audio.play(event.seq, text, label)) return;
   }
   const ms = fallback();
@@ -290,5 +308,92 @@ class AudioCache {
     }
     this.clips.clear();
     void this.context.close();
+  }
+}
+
+/**
+ * Talking videos (mp4 with the speech's audio), rendered by the server's face service and fetched a
+ * few speeches ahead. While one plays, the speaker's tile shows it over their idle loop. Any failure
+ * falls back to the voice alone; a face service that is down turns videos off for the session.
+ */
+class VideoCache {
+  private readonly clips = new Map<number, Promise<string | null>>();
+  private readonly controller = new AbortController();
+  private current: HTMLVideoElement | null = null;
+
+  constructor(private readonly gameId: string) {}
+
+  private clip(seq: number): Promise<string | null> {
+    let clip = this.clips.get(seq);
+    if (!clip) {
+      clip = this.load(seq);
+      this.clips.set(seq, clip);
+    }
+    return clip;
+  }
+
+  private async load(seq: number): Promise<string | null> {
+    try {
+      const res = await fetch(`/api/games/${this.gameId}/video/${seq}`, { signal: this.controller.signal });
+      if (!res.ok) {
+        const error = voiceError(await res.json().catch(() => null));
+        if (error === "quota") useGame.getState().setVoiceIssue("quota");
+        else if (error === "offline" || res.status === 503) useGame.getState().setAvatarGone();
+        return null;
+      }
+      return URL.createObjectURL(await res.blob());
+    } catch {
+      return null;
+    }
+  }
+
+  prefetch(events: StoredEvent[]) {
+    for (const event of events) void this.clip(event.seq);
+  }
+
+  setMuted(muted: boolean) {
+    if (this.current) this.current.muted = muted;
+  }
+
+  /** Resolves true when the video played to the end (or was skipped), false if it could not play. */
+  async play(seq: number, seat: Seat): Promise<boolean> {
+    const url = await this.clip(seq);
+    this.clips.delete(seq);
+    if (!url) return false;
+    const { muted, voiceRate } = useGame.getState();
+    const el = document.createElement("video");
+    el.src = url;
+    el.playsInline = true;
+    el.muted = muted;
+    el.playbackRate = voiceRate;
+    this.current = el;
+    useGame.getState().setTalking({ seat, video: el });
+    return new Promise((resolve) => {
+      const finish = (ok: boolean) => {
+        el.removeEventListener("ended", onEnded);
+        el.removeEventListener("error", onError);
+        window.removeEventListener("mafia:skip", onSkip);
+        el.pause();
+        if (useGame.getState().talking?.video === el) useGame.getState().setTalking(null);
+        URL.revokeObjectURL(url);
+        this.current = null;
+        resolve(ok);
+      };
+      const onEnded = () => finish(true);
+      const onError = () => finish(false);
+      const onSkip = () => finish(true);
+      el.addEventListener("ended", onEnded);
+      el.addEventListener("error", onError);
+      window.addEventListener("mafia:skip", onSkip);
+      el.play().catch(() => finish(false));
+    });
+  }
+
+  dispose() {
+    this.controller.abort();
+    this.current?.pause();
+    useGame.getState().setTalking(null);
+    for (const clip of this.clips.values()) void clip.then((url) => url && URL.revokeObjectURL(url));
+    this.clips.clear();
   }
 }

@@ -1,6 +1,7 @@
 node_modules
 .next
 .next-scripted
+.next-faces
 .env
 .env.local
 next-env.d.ts
@@ -10,3 +11,9 @@ next-env.d.ts
 .idea
 # Reference clips of other people's voices: keep them out of git
 /voices/
+
+# Portraits of AI players and the face videos made from them (services/media/avatar.py)
+/avatars/
+/public/avatars/
+# Rendered speech videos
+/.cache/

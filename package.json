@@ -22,7 +22,9 @@
     "test:watch": "vitest",
     "voice:check": "node --env-file=.env scripts/voice-check.ts",
     "voice:check:all": "node --env-file=.env scripts/voice-check.ts --all",
-    "voice:references": "node --env-file=.env scripts/voice-references.ts"
+    "voice:references": "node --env-file=.env scripts/voice-references.ts",
+    "avatars:warm": "node --env-file=.env scripts/avatars.ts warm",
+    "avatars:idle": "node --env-file=.env scripts/avatars.ts idle"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",

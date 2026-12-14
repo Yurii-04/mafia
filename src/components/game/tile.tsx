@@ -3,6 +3,7 @@
 import { CrownIcon, SkullIcon, Target02Icon } from "@hugeicons/core-free-icons";
 import { motion } from "motion/react";
 import { useTranslations } from "next-intl";
+import { useEffect, useRef, useState } from "react";
 import type { PlayerInfo } from "@/client/game/store";
 import { Icon } from "@/components/ui/icon";
 import type { RoleId, Seat } from "@/core";
@@ -28,6 +29,8 @@ export interface TileProps {
   width: number;
   height: number;
   isYou: boolean;
+  /** The speech video playing now for this seat (shown over the idle loop). */
+  talking: HTMLVideoElement | null;
   out: boolean;
   speaking: boolean;
   thinking: boolean;
@@ -67,38 +70,42 @@ export function Tile(p: TileProps) {
         boxShadow: p.speaking ? `0 0 0 3px ${color}, 0 0 40px ${color}55` : undefined,
       }}
     >
-      {/* Avatar with voice halo */}
-      <div className={`absolute inset-0 grid place-items-center ${p.out ? "opacity-40 grayscale" : ""}`}>
-        <div className="relative grid place-items-center" style={{ width: avatar, height: avatar }}>
-          {p.speaking &&
-            [0, 1].map((i) => (
-              <motion.span
-                key={i}
-                className="absolute inset-0 rounded-full"
-                style={{ border: `2px solid ${color}` }}
-                initial={{ scale: 1, opacity: 0.6 }}
-                animate={{ scale: 1.6, opacity: 0 }}
-                transition={{
-                  duration: 1.6,
-                  repeat: Number.POSITIVE_INFINITY,
-                  delay: i * 0.8,
-                  ease: "easeOut",
-                }}
-              />
-            ))}
-          <motion.div
-            className="grid size-full place-items-center rounded-full font-medium text-white shadow-lg"
-            style={{
-              background: `linear-gradient(145deg, ${color}, ${color}bb)`,
-              fontSize: Math.max(14, avatar * 0.42),
-            }}
-            animate={p.speaking ? { scale: [1, 1.04, 1] } : { scale: 1 }}
-            transition={p.speaking ? { duration: 0.8, repeat: Number.POSITIVE_INFINITY } : undefined}
-          >
-            {p.player.name.slice(0, 1).toUpperCase()}
-          </motion.div>
+      {p.player.face ? (
+        <Face idle={p.player.face} talking={p.talking} out={p.out} />
+      ) : (
+        /* Avatar with voice halo */
+        <div className={`absolute inset-0 grid place-items-center ${p.out ? "opacity-40 grayscale" : ""}`}>
+          <div className="relative grid place-items-center" style={{ width: avatar, height: avatar }}>
+            {p.speaking &&
+              [0, 1].map((i) => (
+                <motion.span
+                  key={i}
+                  className="absolute inset-0 rounded-full"
+                  style={{ border: `2px solid ${color}` }}
+                  initial={{ scale: 1, opacity: 0.6 }}
+                  animate={{ scale: 1.6, opacity: 0 }}
+                  transition={{
+                    duration: 1.6,
+                    repeat: Number.POSITIVE_INFINITY,
+                    delay: i * 0.8,
+                    ease: "easeOut",
+                  }}
+                />
+              ))}
+            <motion.div
+              className="grid size-full place-items-center rounded-full font-medium text-white shadow-lg"
+              style={{
+                background: `linear-gradient(145deg, ${color}, ${color}bb)`,
+                fontSize: Math.max(14, avatar * 0.42),
+              }}
+              animate={p.speaking ? { scale: [1, 1.04, 1] } : { scale: 1 }}
+              transition={p.speaking ? { duration: 0.8, repeat: Number.POSITIVE_INFINITY } : undefined}
+            >
+              {p.player.name.slice(0, 1).toUpperCase()}
+            </motion.div>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Badges */}
       <div className="absolute right-2 top-2 flex max-w-[85%] flex-wrap justify-end gap-1">
@@ -146,6 +153,46 @@ export function Tile(p: TileProps) {
     </button>
   );
 }
+
+/**
+ * An AI player's face: their idle loop, with the speech video faded in on top while they talk. Both
+ * come from the same portrait, so the cut between them is a short cross-fade.
+ */
+function Face({ idle, talking, out }: { idle: string; talking: HTMLVideoElement | null; out: boolean }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState(false);
+
+  useEffect(() => {
+    const box = host.current;
+    if (!box || !talking) return;
+    talking.className = "size-full object-contain";
+    box.replaceChildren(talking);
+    const show = () => setShown(true);
+    if (talking.readyState >= 2) show();
+    else talking.addEventListener("playing", show, { once: true });
+    return () => {
+      talking.removeEventListener("playing", show);
+      setShown(false);
+      // Leave the last frame up while it fades out.
+      setTimeout(() => {
+        if (box.firstChild === talking) box.replaceChildren();
+      }, FADE_MS);
+    };
+  }, [talking]);
+
+  return (
+    <div className={`absolute inset-0 bg-[#1b1c1f] ${out ? "opacity-40 grayscale" : ""}`}>
+      <video src={idle} autoPlay loop muted playsInline className="size-full object-contain" aria-hidden />
+      <div
+        ref={host}
+        className="absolute inset-0 transition-opacity ease-out"
+        style={{ opacity: shown ? 1 : 0, transitionDuration: `${FADE_MS}ms` }}
+      />
+    </div>
+  );
+}
+
+const FADE_MS = 180;
 
 function Badge({
   tone,

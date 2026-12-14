@@ -10,7 +10,8 @@ export const voiceGone = (issue: VoiceIssue | null) => issue === "quota" || issu
 export interface PlayerInfo {
   seat: Seat;
   name: string;
-  faceId: string | null;
+  /** Idle loop of an AI player's face; null shows the letter avatar. */
+  face: string | null;
   voiceId: string | null;
 }
 
@@ -24,6 +25,7 @@ export interface Snapshot {
   voice: boolean;
   voiceRate: number;
   stt: boolean;
+  avatar: boolean;
 }
 
 interface GameStore {
@@ -36,6 +38,12 @@ interface GameStore {
   voiceRate: number;
   /** Dictation goes through the server's speech-to-text engine. */
   stt: boolean;
+  /** AI speeches come as talking videos for players with a face. */
+  avatar: boolean;
+  /** The face service failed this session: speeches are voice-only from now on. */
+  avatarGone: boolean;
+  /** The speech video playing now, shown over the speaker's idle loop. */
+  talking: { seat: Seat; video: HTMLVideoElement } | null;
   /** Received from the server, not yet presented. */
   queue: StoredEvent[];
   /** Highest seq received. */
@@ -66,6 +74,8 @@ interface GameStore {
   toggleMuted(): void;
   setError(error: string | null): void;
   setVoiceIssue(issue: VoiceIssue): void;
+  setAvatarGone(): void;
+  setTalking(talking: { seat: Seat; video: HTMLVideoElement } | null): void;
   setPick(allowed: Seat[] | null, selected?: Seat | null): void;
   choose(seat: Seat | null): void;
 }
@@ -78,6 +88,9 @@ export const useGame = create<GameStore>((set, get) => ({
   voice: false,
   voiceRate: 1,
   stt: false,
+  avatar: false,
+  avatarGone: false,
+  talking: null,
   queue: [],
   received: 0,
   table: EMPTY_TABLE,
@@ -100,6 +113,8 @@ export const useGame = create<GameStore>((set, get) => ({
       joined: false,
       error: null,
       voiceIssue: null,
+      avatarGone: false,
+      talking: null,
       pick: null,
     }),
 
@@ -113,6 +128,7 @@ export const useGame = create<GameStore>((set, get) => ({
       voice: s.voice,
       voiceRate: s.voiceRate,
       stt: s.stt,
+      avatar: s.avatar,
       queue: fresh.length ? [...queue, ...fresh] : queue,
       received: Math.max(received, s.lastSeq),
       error: null,
@@ -140,6 +156,8 @@ export const useGame = create<GameStore>((set, get) => ({
   toggleMuted: () => set((s) => ({ muted: !s.muted })),
   setError: (error) => set({ error }),
   setVoiceIssue: (issue) => set((s) => (voiceGone(s.voiceIssue) ? {} : { voiceIssue: issue })),
+  setAvatarGone: () => set({ avatarGone: true }),
+  setTalking: (talking) => set({ talking }),
   setPick: (allowed, selected = null) => set({ pick: allowed ? { allowed, selected } : null }),
   choose: (seat) =>
     set((s) =>

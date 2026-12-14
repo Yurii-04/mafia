@@ -1,5 +1,6 @@
 import * as z from "zod";
 import { ROLE_IDS } from "@/core";
+import { warmAvatar } from "@/server/avatar";
 import { createGame, kickAgents } from "@/server/games/service";
 import { currentUserId, unauthorized } from "@/server/session";
 
@@ -12,5 +13,6 @@ export async function POST(request: Request) {
   const { role } = Body.parse(await request.json().catch(() => ({})));
   const id = await createGame(userId, role);
   kickAgents(id);
+  warmAvatar(); // a face container starts while the player is on the join screen
   return Response.json({ id }, { status: 201 });
 }

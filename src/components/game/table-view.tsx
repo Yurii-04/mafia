@@ -33,6 +33,7 @@ export function TableView({ overlay }: { overlay?: ReactNode }) {
   const view = useGame((s) => s.view);
   const pick = useGame((s) => s.pick);
   const choose = useGame((s) => s.choose);
+  const talking = useGame((s) => s.talking);
   const caughtUp = useGame((s) => s.queue.length === 0);
 
   useEffect(() => {
@@ -96,6 +97,7 @@ export function TableView({ overlay }: { overlay?: ReactNode }) {
               width={rect.width}
               height={rect.height}
               isYou={seat === you}
+              talking={talking?.seat === seat ? talking.video : null}
               out={table.out.includes(seat)}
               speaking={speaker === seat}
               thinking={waiting.has(seat) && seat !== you}

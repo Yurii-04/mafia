@@ -2,7 +2,7 @@
 
 Sport mafia (FIIM-style) in a Google Meet–like video call. Today: one human + AI agents.
 Later: several humans (friends) + AI agents at one table. Agents speak with synthesized voices (local
-Fish Speech or ElevenLabs) and appear as photorealistic lip-synced faces (Simli Trinity-2).
+Fish Speech or ElevenLabs) and appear as photorealistic lip-synced faces (SoulX-FlashHead Lite, self-hosted on Modal).
 
 ## 1. Principles
 
@@ -40,7 +40,7 @@ Fish Speech or ElevenLabs) and appear as photorealistic lip-synced faces (Simli 
 | Validation         | Zod (shared client/server schemas, agent decision schemas)                                                                                                  |
 | LLM                | Claude via `@anthropic-ai/sdk`, structured outputs; default `claude-sonnet-5-5`, `claude-opus-5-5` selectable                                               |
 | Voice              | `VOICE_PROVIDER`: S2-Pro via llama.cpp (local), s2.cpp, Fish Speech or ElevenLabs; PCM 16 kHz for Simli                                                     |
-| Faces              | Simli Trinity-2 via `simli-client`                                                                                                                          |
+| Faces              | SoulX-FlashHead Lite (Apache-2.0) on Modal, `services/media/avatar.py`; mp4 per speech + pre-rendered idle loops                                            |
 | Human speech       | Web Speech API (`uk-UA`) or typed text                                                                                                                      |
 | Lint/format        | Biome                                                                                                                                                       |
 | Tests              | Vitest (core rules first), Playwright later                                                                                                                 |
@@ -61,7 +61,7 @@ src/
     games/                   # GameService: create, load, advance (transactions, concurrency)
     agents/                  # prompts, personas, Claude calls, decision schemas
     voice/                   # VoiceProvider: Fish Speech, ElevenLabs
-    avatar/                  # Simli tokens
+    avatar/                  # face service client: warm-up, speech videos (cached on disk)
   app/
     api/auth/[...all]/route.ts
     api/games/...            # create, get view, advance, utterance audio
@@ -284,11 +284,29 @@ POST /api/games/:id/actions     ← PlayerAction           answer the request ad
 
 ## 8. Media
 
-- Voice: PCM 16 kHz (Simli's input format) from the voice provider. Host has its own narrator voice + captions.
-- Faces: only the current speaker has a live Simli session; a pool enforces `SIMLI_MAX_SESSIONS` and
-  pre-warms the next speaker when allowed. Tiles cross-fade from an idle loop to live video and back.
-- Idle loops: recorded once per face on a "joining the call" screen, cached in IndexedDB.
-- Fallbacks: no voice provider → captions with reading-time pauses; no Simli → Meet "camera off" tiles.
+- Voice: from the voice provider (above). Host has its own narrator voice + captions.
+- Faces: SoulX-FlashHead Lite (1.3B, Apache-2.0; chosen in a bake-off against AVTR-1, FlashHead Pro
+  and MuseTalk on Russian speech, `experiments/avatar-bakeoff`) runs on Modal as `services/media/avatar.py`:
+  `POST /render?persona=` (speech audio → 512×512 mp4 with that audio), `GET /idle?persona=`,
+  `GET /warm`, all behind `Authorization: Bearer $AVATAR_TOKEN` (Modal secret `mafia-media`).
+  Portraits: `avatars/portraits/<persona id>.png` (git-ignored), prepared before a GPU memory
+  snapshot together with the compiled model, so a cold container is ready in ~5 s (without the
+  snapshot ~15 s eager or 40–250 s with torch.compile); a new portrait needs a redeploy and
+  `npm run avatars:warm` (the first start after a deploy builds the snapshot, minutes).
+- Lifecycle: the game never starts or stops the service. Modal starts a container on the first
+  request and stops it after 5 idle minutes; `max_containers` caps the spend; requests overlap on a
+  container (the GPU renders one at a time) and a backlog starts another. Creating a game and
+  watching an active one call `/warm` (at most once a minute per server), so the first speech does
+  not wait. Several games, finished or abandoned ones included, need no bookkeeping.
+- Speech videos: `GET /api/games/:id/video/:seq` synthesizes the speech (`playback` audio), renders it
+  and keeps the mp4 in `.cache/avatar/` (a day), deduplicated in flight, so a speech is rendered once
+  for every player of the game. The client prefetches 3 speeches ahead like audio and plays the mp4
+  in the speaker's tile over the idle loop (180 ms cross-fade).
+- Idle loops: `npm run avatars:idle` renders 4 s of silence per portrait (blinks, small head moves)
+  and plays it forwards then backwards so it loops seamlessly: `public/avatars/<persona>/idle.mp4`.
+  Personas with a loop are seated first; the others keep the letter avatar.
+- Fallbacks: no voice provider → captions with reading-time pauses; face service down → the voice
+  alone for the rest of the session; no portrait → letter-avatar tiles.
 
 ## 9. UI
 
