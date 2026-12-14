@@ -1,5 +1,10 @@
 # Whisper на ПК з RTX 3060: розпізнавання мови для гри
 
+> Уже встановлено (13.12.2026): `~/whisper.cpp`, служба `systemctl --user status whisper`, порт 3041.
+> Запуск і зупинка обох моделей (TTS :3040 і Whisper :3041): ярлики «Мафія: запустити ШІ» та
+> «Мафія: зупинити ШІ» на робочому столі, або `~/.local/bin/mafia-ai-start` / `mafia-ai-stop`.
+> TTS працює як служба `llama-tts`. Автозапуску під час входу немає: моделі стартують лише з ярлика.
+
 Гра надсилає запис твоєї промови (16 kHz mono WAV) на `whisper-server`, а той повертає текст.
 Модель: **large-v3-turbo**, займає близько 1.5–2 GB відеопам'яті й розпізнає хвилину мови за 1–2 секунди.
 
@@ -41,23 +46,29 @@ export PATH=/usr/local/cuda/bin:$PATH
 cd ~
 git clone https://github.com/ggml-org/whisper.cpp
 cd whisper.cpp
-cmake -B build -DGGML_CUDA=1
-cmake --build build -j --config Release
+export PATH=/usr/local/cuda/bin:$PATH
+cmake -B build -DGGML_CUDA=1 -DCMAKE_CUDA_ARCHITECTURES=86 \
+  -DCMAKE_CUDA_FLAGS=-I$HOME/llama.cpp/vendor-nvml/include
+cmake --build build -j 10 --config Release --target whisper-server
 ```
+
+`-DCMAKE_CUDA_FLAGS=...` потрібен через те, що в CUDA на цьому ПК немає `nvml.h`; llama.cpp бере його
+з `vendor-nvml`, і whisper.cpp так само.
 
 ## 4. Завантажити модель
 
 ```bash
-sh ./models/download-ggml-model.sh large-v3-turbo
+sh ./models/download-ggml-model.sh large-v3-turbo-q8_0
 ls models/*.bin
 ```
 
-Очікуваний файл: `models/ggml-large-v3-turbo.bin`. Якщо скрипт назвав його інакше, підстав свою назву нижче.
+Файл: `models/ggml-large-v3-turbo-q8_0.bin` (874 MB). Квантизація q8_0 майже не втрачає якості, а
+відеопам'яті поруч із TTS лишається небагато (разом зайнято ~10.6 з 12 GB).
 
 ## 5. Запустити сервер
 
 ```bash
-./build/bin/whisper-server --host 0.0.0.0 --port 3041 -m models/ggml-large-v3-turbo.bin
+./build/bin/whisper-server --host 0.0.0.0 --port 3041 -m models/ggml-large-v3-turbo-q8_0.bin
 ```
 
 Перевірка на самому ПК (у репозиторії є тестовий запис):
@@ -102,7 +113,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=%h/whisper.cpp
-ExecStart=%h/whisper.cpp/build/bin/whisper-server --host 0.0.0.0 --port 3041 -m models/ggml-large-v3-turbo.bin
+ExecStart=%h/whisper.cpp/build/bin/whisper-server --host 0.0.0.0 --port 3041 -m models/ggml-large-v3-turbo-q8_0.bin
 Restart=on-failure
 
 [Install]
