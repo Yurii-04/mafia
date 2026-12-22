@@ -1,8 +1,9 @@
 import { SttFailedError, type SttProvider, SttUnavailableError, type TranscribeInput } from "./provider.ts";
 
 /**
- * whisper.cpp's `whisper-server` (`POST /inference`), e.g. large-v3-turbo on a CUDA GPU. The browser
- * sends 16 kHz mono WAV, so the server needs no `--convert` (and no ffmpeg).
+ * whisper.cpp's `whisper-server` (`POST /inference`), e.g. large-v3-turbo on a CUDA GPU, local or in
+ * the Modal media service (`WHISPER_API_KEY` = its token). The browser sends 16 kHz mono WAV, so the
+ * server needs no `--convert` (and no ffmpeg).
  */
 export function whisperUrl(): string | null {
   return process.env.WHISPER_URL || null;
@@ -29,7 +30,9 @@ async function transcribe({ audio, language, prompt, signal }: TranscribeInput):
 
   let response: Response;
   try {
-    response = await fetch(new URL("/inference", base), { method: "POST", body: form, signal });
+    const key = process.env.WHISPER_API_KEY;
+    const headers: Record<string, string> = key ? { Authorization: `Bearer ${key}` } : {};
+    response = await fetch(new URL("/inference", base), { method: "POST", body: form, headers, signal });
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new SttUnavailableError(`whisper-server is unreachable at ${base}`, { cause: error });

@@ -1,5 +1,5 @@
 /**
- * Faces of AI players (services/media/avatar.py on Modal).
+ * Faces of AI players (services/media/app.py on Modal).
  *
  *   npm run avatars:warm   start a container: right after a deploy this builds the GPU snapshot (minutes)
  *   npm run avatars:idle   fetch each portrait's idle loop into public/avatars/<persona>/idle.mp4

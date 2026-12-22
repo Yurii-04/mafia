@@ -39,8 +39,8 @@ Fish Speech or ElevenLabs) and appear as photorealistic lip-synced faces (SoulX-
 | i18n               | next-intl (ICU plurals for uk/ru); `APP_LOCALE` (uk or ru) picks the UI language and new games' locale                                                      |
 | Validation         | Zod (shared client/server schemas, agent decision schemas)                                                                                                  |
 | LLM                | Claude via `@anthropic-ai/sdk`, structured outputs; default `claude-sonnet-5-5`, `claude-opus-5-5` selectable                                               |
-| Voice              | `VOICE_PROVIDER`: S2-Pro via llama.cpp (local), s2.cpp, Fish Speech or ElevenLabs; PCM 16 kHz for Simli                                                     |
-| Faces              | SoulX-FlashHead Lite (Apache-2.0) on Modal, `services/media/avatar.py`; mp4 per speech + pre-rendered idle loops                                            |
+| Voice              | `VOICE_PROVIDER`: S2-Pro via llama.cpp (Modal or local), s2.cpp, Fish Speech or ElevenLabs; PCM 16 kHz for Simli                                            |
+| Faces              | SoulX-FlashHead Lite (Apache-2.0) on Modal, `services/media/app.py`; mp4 per speech + pre-rendered idle loops                                               |
 | Human speech       | Web Speech API (`uk-UA`) or typed text                                                                                                                      |
 | Lint/format        | Biome                                                                                                                                                       |
 | Tests              | Vitest (core rules first), Playwright later                                                                                                                 |
@@ -236,6 +236,20 @@ id, `personaVoiceId`), so switching back is one env change.
   -np 1 -c 4096 --port 3040` (`LLAMA_TTS_URL`). ~9.3 GB VRAM, ~1.0× real time on an RTX 3060 with
   or without a reference (1.5–1.7× faster than s2.cpp); two slots give no extra throughput.
   `n_predict=2048` per request because the default 512 frames (~23 s) would cut long speeches.
+  **On Modal** (current): the same `llama-server` runs in the `Voice` class of
+  `services/media/app.py` (built for Ada, CUDA arch 89), on its own L40S apart from the faces, and the
+  game points `LLAMA_TTS_URL` at `Voice.web` with `LLAMA_TTS_API_KEY` = the service token. Four
+  slots (`-np 4`): one request runs ~1.2–1.5× real time, two or three at once ~1.5× in total, and a
+  short host line does not wait behind a long speech; first streamed sound after ~1.6 s. (On one GPU
+  shared with the faces, TTS and renders slowed each other down until a table fell behind.)
+  A game runs one synthesis at a time, earliest seq first (`src/server/voice/queue.ts`, used by the
+  voice and video routes; requests arriving together are gathered for 100 ms, so the host's opening
+  line is not stuck behind a speech asked for a moment earlier). The client asks for the clip being
+  played and 3 ahead at once; given to the engine together they all finished late (4 speeches of
+  ~20 s: the first ready after 46 s), and a streamed speech video needs its synthesis to keep ahead
+  of playback, which two at once (~0.75× real time each) do not. Alone it runs faster than it plays,
+  so the next clip starts before the current one ends. One Voice container serves about one table,
+  so a second game's requests start a second container (`target_inputs=3`).
   Reference clips: `VOICE_REFERENCE_DIR` (`voices/<id>.wav|mp3`, git-ignored; optional exact
   transcript in `<id>.txt` for closer cloning; up to 30 s are used), shared with s2. Voice ids are
   the persona ids (`andriy`, `olena`, …) and `host`.
@@ -286,22 +300,42 @@ POST /api/games/:id/actions     ← PlayerAction           answer the request ad
 
 - Voice: from the voice provider (above). Host has its own narrator voice + captions.
 - Faces: SoulX-FlashHead Lite (1.3B, Apache-2.0; chosen in a bake-off against AVTR-1, FlashHead Pro
-  and MuseTalk on Russian speech, `experiments/avatar-bakeoff`) runs on Modal as `services/media/avatar.py`:
-  `POST /render?persona=` (speech audio → 512×512 mp4 with that audio), `GET /idle?persona=`,
-  `GET /warm`, all behind `Authorization: Bearer $AVATAR_TOKEN` (Modal secret `mafia-media`).
-  Portraits: `avatars/portraits/<persona id>.png` (git-ignored), prepared before a GPU memory
-  snapshot together with the compiled model, so a cold container is ready in ~5 s (without the
-  snapshot ~15 s eager or 40–250 s with torch.compile); a new portrait needs a redeploy and
-  `npm run avatars:warm` (the first start after a deploy builds the snapshot, minutes).
+  and MuseTalk on Russian speech, `experiments/avatar-bakeoff`) runs on Modal as `services/media/app.py`:
+  `POST /live?persona=` (a `Voice` `/tts` request → the talking video, streamed as it is made),
+  `POST /render?persona=` (speech audio → 512×512 mp4 with that audio, for voices from elsewhere),
+  `GET /idle?persona=`, `GET /warm`, all behind `Authorization: Bearer $AVATAR_TOKEN` (Modal secret `mafia-media`).
+  Whisper (`POST /inference`) runs in the same `Media` container; voices run in `Voice`, a second
+  container on its own GPU (see Voice above). Portraits: `avatars/portraits/<persona id>.png`
+  (git-ignored), prepared before a GPU memory snapshot together with the compiled model and Whisper;
+  each class warms its CUDA kernels before its snapshot, so the first request after a cold start is
+  as fast as the rest. A new portrait needs a redeploy and `npm run avatars:warm` (the first start
+  after a deploy builds the snapshots, a minute or two).
 - Lifecycle: the game never starts or stops the service. Modal starts a container on the first
-  request and stops it after 5 idle minutes; `max_containers` caps the spend; requests overlap on a
-  container (the GPU renders one at a time) and a backlog starts another. Creating a game and
-  watching an active one call `/warm` (at most once a minute per server), so the first speech does
-  not wait. Several games, finished or abandoned ones included, need no bookkeeping.
-- Speech videos: `GET /api/games/:id/video/:seq` synthesizes the speech (`playback` audio), renders it
-  and keeps the mp4 in `.cache/avatar/` (a day), deduplicated in flight, so a speech is rendered once
-  for every player of the game. The client prefetches 3 speeches ahead like audio and plays the mp4
-  in the speaker's tile over the idle loop (180 ms cross-fade).
+  request and stops it after 5 idle minutes; `max_containers` caps the spend per class; requests
+  overlap on a container (the GPU renders one at a time) and a backlog starts another. Creating a
+  game and watching an active one call `Media /warm` (at most once a minute per server), which also
+  starts a `Voice` container, so the first speech does not wait. A watched game with no new event
+  for 10 minutes (a forgotten tab, a player away) stops warming, so an open tab alone never keeps the
+  GPUs on; its next event warms them again. Several games, finished or abandoned ones included,
+  need no bookkeeping.
+- Speech videos: `GET /api/games/:id/video/:seq`. With the llama voice (on Modal) the video streams
+  while it is made: the route sends the speech's `/tts` request (streamed pcm16) to `Media /live`,
+  which gets the voice from `Voice.synth` (a Modal generator, no HTTP hop), resamples it to 16 kHz as
+  it comes (soxr), renders each ~1.1 s of audio as soon as it is there (one FlashHead step, 28
+  frames; streams of different speeches take turns per step, each with its own motion latents) and
+  muxes frames and the original audio into fragmented MP4 (ffmpeg, H.264 + AAC, a fragment a
+  second). The first second arrives ~3 s after the request and the rest about as fast as it plays
+  (19 s of video all in after ~19 s). The route shares the stream between the game's players from the first
+  byte (`src/server/avatar/replay.ts`) and keeps the whole file in `.cache/avatar/` (a day). The
+  client (`src/client/game/live-video.ts`) reads it from the prefetch on and plays it through Media
+  Source Extensions (ManagedMediaSource on iPhone; a whole blob where neither exists) once 1.5–4 s
+  are buffered, waiting up to 45 s for a slow start (a cold container) before it falls back to the
+  voice alone. Before this, a video needed the whole speech synthesized and then rendered (~1–2× the
+  speech's length), so a speech after any pause played as voice with a blinking idle face, and each
+  such fallback synthesized the speech a second time, which made the next ones late too.
+  With other voices the route synthesizes the speech, renders it whole (`/render`) and the client
+  waits 2.5 s for it before playing the voice alone. Either way the video plays in the speaker's
+  tile over the idle loop (180 ms cross-fade).
 - Idle loops: `npm run avatars:idle` renders 4 s of silence per portrait (blinks, small head moves)
   and plays it forwards then backwards so it loops seamlessly: `public/avatars/<persona>/idle.mp4`.
   Personas with a loop are seated first; the others keep the letter avatar.
@@ -332,7 +366,9 @@ Pages: `/login`, `/` (new game), `/games/:id` (the room). Client code lives in `
 - Dictation: with `WHISPER_URL` set, the browser records the whole speech (echo cancellation, noise
   suppression, auto gain), converts it to 16 kHz mono WAV and posts it to `/api/games/[id]/transcribe`;
   the server sends it to whisper.cpp's `whisper-server` (large-v3-turbo) with the game language and a
-  prompt of player names and game terms. Without it, the browser's own speech recognition is used.
+  prompt of player names and game terms (~1–1.5 s for a 10 s speech on the Modal media service,
+  `WHISPER_URL` + `WHISPER_API_KEY`; `docs/whisper-setup.uk.md` for a local GPU). Without it, the
+  browser's own speech recognition is used.
 - Later: a cinematic "night falls" sequence while the player sleeps (eyes closing, music, animation).
 
 - Meet look: dark palette, rounded 16:9 tiles, name labels, speaking ring, control bar, side panel

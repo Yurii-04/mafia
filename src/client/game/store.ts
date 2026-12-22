@@ -26,6 +26,7 @@ export interface Snapshot {
   voiceRate: number;
   stt: boolean;
   avatar: boolean;
+  liveVideo: boolean;
 }
 
 interface GameStore {
@@ -40,6 +41,8 @@ interface GameStore {
   stt: boolean;
   /** AI speeches come as talking videos for players with a face. */
   avatar: boolean;
+  /** Those videos stream while they are made, so they are worth waiting a few seconds for. */
+  liveVideo: boolean;
   /** The face service failed this session: speeches are voice-only from now on. */
   avatarGone: boolean;
   /** The speech video playing now, shown over the speaker's idle loop. */
@@ -89,6 +92,7 @@ export const useGame = create<GameStore>((set, get) => ({
   voiceRate: 1,
   stt: false,
   avatar: false,
+  liveVideo: false,
   avatarGone: false,
   talking: null,
   queue: [],
@@ -129,6 +133,7 @@ export const useGame = create<GameStore>((set, get) => ({
       voiceRate: s.voiceRate,
       stt: s.stt,
       avatar: s.avatar,
+      liveVideo: s.liveVideo,
       queue: fresh.length ? [...queue, ...fresh] : queue,
       received: Math.max(received, s.lastSeq),
       error: null,

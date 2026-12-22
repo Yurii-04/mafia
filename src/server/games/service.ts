@@ -99,6 +99,8 @@ export interface GameSnapshot {
   stt: boolean;
   /** AI speeches come as talking videos (`/api/games/:id/video/:seq`) for players with a face. */
   avatar: boolean;
+  /** Those videos stream while they are made (they start ~3 s after they are asked for). */
+  liveVideo: boolean;
 }
 
 export async function getSnapshot(gameId: string, userId: string, after = 0): Promise<GameSnapshot | null> {
@@ -116,7 +118,8 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
   const faces = await personasWithFaces();
   const avatar = voice !== null && avatarConfigured();
   // Someone is watching a live game: keep a face container up (at most one call a minute in all).
-  if (avatar && loaded.game.status === "active" && !state.winner) warmAvatar();
+  if (avatar && loaded.game.status === "active" && !state.winner)
+    warmAvatar({ gameId, lastSeq: lastSeq(loaded) });
   return {
     gameId,
     you,
@@ -134,8 +137,9 @@ export async function getSnapshot(gameId: string, userId: string, after = 0): Pr
     voiceRate: voicePlaybackRate(),
     stt: sttProvider() !== null,
     avatar,
+    liveVideo: avatar && voice?.id === "llama",
     events,
-    lastSeq: loaded.events.at(-1)?.seq ?? 0,
+    lastSeq: lastSeq(loaded),
   };
 }
 

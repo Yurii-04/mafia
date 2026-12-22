@@ -19,6 +19,12 @@ export function llamaTtsUrl(): string | null {
   return process.env.LLAMA_TTS_URL || null;
 }
 
+/** `LLAMA_TTS_API_KEY`: llama-server's `--api-key`, or the token of the Modal media service. */
+function authHeaders(): Record<string, string> {
+  const key = process.env.LLAMA_TTS_API_KEY;
+  return key ? { Authorization: `Bearer ${key}` } : {};
+}
+
 /** Frames are ~46 ms; the server's default of 512 would cut a speech at ~23 s. */
 const MAX_FRAMES = 2048;
 
@@ -48,21 +54,18 @@ async function speak({ text, voiceId, output, signal }: SpeakInput): Promise<Spo
   };
 }
 
-interface RequestOptions {
+export interface RequestOptions {
   stream: boolean;
   /** `pcm16` is headerless signed 16-bit; the rate comes in the content type. */
   format: "wav" | "pcm16";
 }
 
-async function request(
+/** The `/tts` request for a text in a voice. */
+export async function ttsForm(
   text: string,
   voiceId: string,
   { stream, format }: RequestOptions,
-  signal?: AbortSignal,
-): Promise<Response> {
-  const base = llamaTtsUrl();
-  if (!base) throw new Error("LLAMA_TTS_URL is not set");
-
+): Promise<FormData> {
   const form = new FormData();
   form.set("input", text);
   form.set("response_format", format);
@@ -73,10 +76,27 @@ async function request(
     form.set("speaker_ref", reference.audio, reference.name);
     if (reference.text) form.set("speaker_ref_text", reference.text);
   }
+  return form;
+}
+
+async function request(
+  text: string,
+  voiceId: string,
+  options: RequestOptions,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const base = llamaTtsUrl();
+  if (!base) throw new Error("LLAMA_TTS_URL is not set");
+  const form = await ttsForm(text, voiceId, options);
 
   let response: Response;
   try {
-    response = await fetch(new URL("/tts", base), { method: "POST", body: form, signal });
+    response = await fetch(new URL("/tts", base), {
+      method: "POST",
+      body: form,
+      headers: authHeaders(),
+      signal,
+    });
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new VoiceUnavailableError("offline", `llama-server is unreachable at ${base}`, { cause: error });

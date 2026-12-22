@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { PcmStream, pcmRate, playPcm, startLead } from "@/client/audio/pcm-stream";
 import type { Seat, StoredEvent } from "@/core";
+import { LiveVideo, openLive, videoLead } from "./live-video";
 import { type Snapshot, useGame, voiceGone } from "./store";
 import { hostLine } from "./table";
 
@@ -13,6 +14,16 @@ const PASS_MS = 700;
 const CHAT_MS = 900;
 /** How many upcoming clips to synthesize ahead (each takes local GPU time). */
 const PREFETCH = 3;
+/**
+ * How long a speech waits for its talking video before it plays as voice alone. A whole video needs
+ * the whole speech synthesized and then rendered, so under load it can lag far behind the table.
+ */
+const VIDEO_WAIT_MS = 2500;
+/**
+ * The same for a video that streams while it is made: it starts ~3 s after it is asked for, unless
+ * the face service is starting up. Falling back to the voice would only synthesize the speech again.
+ */
+const LIVE_VIDEO_WAIT_MS = 45_000;
 
 const seenKey = (gameId: string) => `mafia:seen:${gameId}`;
 
@@ -151,7 +162,11 @@ async function dwell(
   if (event.type !== "gameOver" && voiced(event) && voiceOn() && !stopped()) {
     const text = event.type === "speechGiven" ? event.payload.text : "";
     const label = event.type === "speechGiven" ? `#${event.payload.seat}` : "host";
-    if (event.type === "speechGiven" && talks(event) && (await video.play(event.seq, event.payload.seat)))
+    if (
+      event.type === "speechGiven" &&
+      talks(event) &&
+      (await video.play(event.seq, event.payload.seat, text))
+    )
       return;
     if (await audio.play(event.seq, text, label)) return;
   }
@@ -311,19 +326,22 @@ class AudioCache {
   }
 }
 
+type VideoClip = { kind: "file"; url: string } | { kind: "live"; live: LiveVideo };
+
 /**
- * Talking videos (mp4 with the speech's audio), rendered by the server's face service and fetched a
- * few speeches ahead. While one plays, the speaker's tile shows it over their idle loop. Any failure
- * falls back to the voice alone; a face service that is down turns videos off for the session.
+ * Talking videos (mp4 with the speech's audio), made by the server's face service and fetched a few
+ * speeches ahead: streamed while they are made (`X-Video-Codecs`) or whole once rendered. While one
+ * plays, the speaker's tile shows it over their idle loop. Any failure falls back to the voice
+ * alone; a face service that is down turns videos off for the session.
  */
 class VideoCache {
-  private readonly clips = new Map<number, Promise<string | null>>();
+  private readonly clips = new Map<number, Promise<VideoClip | null>>();
   private readonly controller = new AbortController();
   private current: HTMLVideoElement | null = null;
 
   constructor(private readonly gameId: string) {}
 
-  private clip(seq: number): Promise<string | null> {
+  private clip(seq: number): Promise<VideoClip | null> {
     let clip = this.clips.get(seq);
     if (!clip) {
       clip = this.load(seq);
@@ -332,7 +350,7 @@ class VideoCache {
     return clip;
   }
 
-  private async load(seq: number): Promise<string | null> {
+  private async load(seq: number): Promise<VideoClip | null> {
     try {
       const res = await fetch(`/api/games/${this.gameId}/video/${seq}`, { signal: this.controller.signal });
       if (!res.ok) {
@@ -341,10 +359,17 @@ class VideoCache {
         else if (error === "offline" || res.status === 503) useGame.getState().setAvatarGone();
         return null;
       }
-      return URL.createObjectURL(await res.blob());
+      const codecs = res.headers.get("x-video-codecs");
+      if (codecs) return { kind: "live", live: new LiveVideo(res, codecs) };
+      return { kind: "file", url: URL.createObjectURL(await res.blob()) };
     } catch {
       return null;
     }
+  }
+
+  private static drop(clip: VideoClip | null) {
+    if (clip?.kind === "file") URL.revokeObjectURL(clip.url);
+    if (clip?.kind === "live") clip.live.cancel();
   }
 
   prefetch(events: StoredEvent[]) {
@@ -355,16 +380,41 @@ class VideoCache {
     if (this.current) this.current.muted = muted;
   }
 
-  /** Resolves true when the video played to the end (or was skipped), false if it could not play. */
-  async play(seq: number, seat: Seat): Promise<boolean> {
-    const url = await this.clip(seq);
+  /**
+   * Resolves true when the video played to the end (or was skipped), false if it could not play or
+   * was not ready in time (VIDEO_WAIT_MS, or LIVE_VIDEO_WAIT_MS for one that streams).
+   */
+  async play(seq: number, seat: Seat, text: string): Promise<boolean> {
+    const presented = performance.now();
+    const wait = useGame.getState().liveVideo ? LIVE_VIDEO_WAIT_MS : VIDEO_WAIT_MS;
+    const clip = this.clip(seq);
     this.clips.delete(seq);
-    if (!url) return false;
+    const loaded = await Promise.race([clip, sleep(wait).then(() => undefined)]);
+    if (loaded === undefined) {
+      // Too late: the speech goes on as voice; a video that still arrives is dropped.
+      void clip.then(VideoCache.drop);
+      return false;
+    }
+    if (!loaded) return false;
     const { muted, voiceRate } = useGame.getState();
     const el = document.createElement("video");
-    el.src = url;
     el.playsInline = true;
     el.muted = muted;
+    let url: string;
+    if (loaded.kind === "file") {
+      url = loaded.url;
+      el.src = url;
+    } else {
+      const opened = await openLive(el, loaded.live, videoLead(text), presented + LIVE_VIDEO_WAIT_MS);
+      url = opened.url;
+      const waited = (performance.now() - presented) / 1000;
+      if (waited > 4) console.info(`[video] #${seat} seq ${seq}: started after ${waited.toFixed(1)} s`);
+      if (!opened.ready) {
+        loaded.live.cancel();
+        URL.revokeObjectURL(url);
+        return false;
+      }
+    }
     el.playbackRate = voiceRate;
     this.current = el;
     useGame.getState().setTalking({ seat, video: el });
@@ -375,6 +425,7 @@ class VideoCache {
         window.removeEventListener("mafia:skip", onSkip);
         el.pause();
         if (useGame.getState().talking?.video === el) useGame.getState().setTalking(null);
+        if (loaded.kind === "live") loaded.live.cancel();
         URL.revokeObjectURL(url);
         this.current = null;
         resolve(ok);
@@ -393,7 +444,7 @@ class VideoCache {
     this.controller.abort();
     this.current?.pause();
     useGame.getState().setTalking(null);
-    for (const clip of this.clips.values()) void clip.then((url) => url && URL.revokeObjectURL(url));
+    for (const clip of this.clips.values()) void clip.then(VideoCache.drop);
     this.clips.clear();
   }
 }

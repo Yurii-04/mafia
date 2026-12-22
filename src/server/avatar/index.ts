@@ -1,11 +1,12 @@
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Replay } from "./replay";
 
 /**
- * Talking faces for AI players: SoulX-FlashHead Lite on Modal (`services/media/avatar.py`).
+ * Talking faces for AI players: SoulX-FlashHead Lite on Modal (`services/media/app.py`).
  *
- * Nothing here starts or stops the service. Modal starts a container on the first request (~5 s from
- * its GPU snapshot) and stops it after a few idle minutes, so any number of games share it without
+ * Nothing here starts or stops the service. Modal starts a container on the first request (from its
+ * GPU snapshot) and stops it after a few idle minutes, so any number of games share it without
  * bookkeeping: a finished game never switches anything off under another one. Games only ask it to
  * warm up ahead of the first speech (`warmAvatar`).
  */
@@ -59,15 +60,29 @@ async function call(pathname: string, init: RequestInit = {}): Promise<Response>
 }
 
 const WARM_EVERY_MS = 60_000;
+/** A game with no new event for this long is idle (a forgotten tab, a player away): no warm-ups. */
+const IDLE_GAME_MS = 10 * 60_000;
 let lastWarm = 0;
+/** Per watched game: its last event and when that event was first seen. */
+const activity = new Map<string, { lastSeq: number; at: number }>();
 
 /**
- * Starts a container if none is up, at most once a minute for the whole server. Called when a game
- * is created and while one is being watched, so the first speech does not wait for a cold start.
+ * Starts the face (and voice) containers if none are up, at most once a minute for the whole server.
+ * Called when a game is created and while one is being watched (with its last event), so the first
+ * speech does not wait for a cold start. A watched game that has not moved for IDLE_GAME_MS stops
+ * warming, so an open tab alone never keeps GPUs running; its next event warms them again.
  */
-export function warmAvatar(): void {
-  if (!avatarConfigured() || Date.now() - lastWarm < WARM_EVERY_MS) return;
-  lastWarm = Date.now();
+export function warmAvatar(game?: { gameId: string; lastSeq: number }): void {
+  if (!avatarConfigured()) return;
+  const now = Date.now();
+  if (game) {
+    const seen = activity.get(game.gameId);
+    if (!seen || seen.lastSeq !== game.lastSeq) activity.set(game.gameId, { lastSeq: game.lastSeq, at: now });
+    else if (now - seen.at > IDLE_GAME_MS) return;
+    for (const [id, a] of activity) if (now - a.at > 2 * IDLE_GAME_MS) activity.delete(id);
+  }
+  if (now - lastWarm < WARM_EVERY_MS) return;
+  lastWarm = now;
   call("/warm").catch((error: unknown) => console.warn("[avatar] warm-up failed:", String(error)));
 }
 
@@ -92,13 +107,21 @@ export function speechVideo(
 const inFlight = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
 const CACHE_DIR = path.join(process.cwd(), ".cache", "avatar");
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const cacheFile = (key: string) => path.join(CACHE_DIR, `${key.replace(/[^\w-]/g, "_")}.mp4`);
+
+async function keep(file: string, video: Uint8Array): Promise<void> {
+  await mkdir(CACHE_DIR, { recursive: true });
+  await writeFile(`${file}.tmp`, video);
+  await rename(`${file}.tmp`, file);
+  void pruneCache();
+}
 
 async function cachedOrRender(
   key: string,
   personaId: string,
   speech: () => Promise<Uint8Array<ArrayBuffer>>,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const file = path.join(CACHE_DIR, `${key.replace(/[^\w-]/g, "_")}.mp4`);
+  const file = cacheFile(key);
   const cached = await readFile(file).catch(() => null);
   if (cached) return new Uint8Array(cached);
 
@@ -109,11 +132,79 @@ async function cachedOrRender(
     headers: { "Content-Type": "application/octet-stream" },
   });
   const video = new Uint8Array(await response.arrayBuffer());
-  await mkdir(CACHE_DIR, { recursive: true });
-  await writeFile(`${file}.tmp`, video);
-  await rename(`${file}.tmp`, file);
-  void pruneCache();
+  await keep(file, video);
   return video;
+}
+
+/** What the face service's live videos are encoded as (`LIVE_CODECS` in services/media/app.py). */
+export const LIVE_CODECS = "avc1.4D401F, mp4a.40.2";
+
+export interface LiveSpeech {
+  /** Waits for the game's turn to synthesize; the release frees it. */
+  turn: () => Promise<() => void>;
+  /** The voice's `/tts` request (streamed pcm16), which the face service sends on to the voice. */
+  request: () => Promise<FormData>;
+}
+
+const live = new Map<string, Promise<Replay>>();
+
+/**
+ * The speech video (fragmented MP4, LIVE_CODECS) for one utterance, streamed while the voice is
+ * still being synthesized: its first second comes ~3 s after the synthesis starts, and it arrives
+ * about as fast as it plays. Started once, read by every player from the first byte; once complete it
+ * is kept on disk like a rendered video. Rejects with AvatarUnavailableError when the service refuses.
+ */
+export async function liveSpeechVideo(
+  key: string,
+  personaId: string,
+  speech: LiveSpeech,
+): Promise<ReadableStream<Uint8Array<ArrayBuffer>>> {
+  const file = cacheFile(`${key}-live`);
+  let pending = live.get(key);
+  if (!pending) {
+    const cached = await readFile(file).catch(() => null);
+    if (cached) return new Response(new Uint8Array(cached)).body as ReadableStream<Uint8Array<ArrayBuffer>>;
+    pending = live.get(key) ?? startLive(key, file, personaId, speech);
+    live.set(key, pending);
+  }
+  return (await pending).reader();
+}
+
+async function startLive(key: string, file: string, personaId: string, speech: LiveSpeech): Promise<Replay> {
+  let release: (() => void) | undefined;
+  let response: Response;
+  try {
+    release = await speech.turn();
+    response = await call(`/live?persona=${encodeURIComponent(personaId)}`, {
+      method: "POST",
+      body: await speech.request(),
+    });
+  } catch (error) {
+    release?.();
+    live.delete(key);
+    throw error;
+  }
+  const replay = new Replay();
+  void (async () => {
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    try {
+      // biome-ignore lint/style/noNonNullAssertion: a 200 from fetch has a body
+      for await (const chunk of response.body!) {
+        const part = new Uint8Array(chunk);
+        parts.push(part);
+        replay.push(part);
+      }
+      replay.finish();
+      await keep(file, Buffer.concat(parts));
+    } catch (error) {
+      console.error("[avatar] live video cut short:", String(error));
+      replay.finish(error);
+    } finally {
+      release?.();
+      live.delete(key);
+    }
+  })();
+  return replay;
 }
 
 let lastPrune = 0;
